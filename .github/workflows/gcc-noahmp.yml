@@ -147,7 +147,12 @@ jobs:
         echo "cmake --build exit status: build_rc=${build_rc}, pipe=(${pipe_status[*]})"
         ccache -s
         du -hs ~/.cache/ccache || true
-        exit "${build_rc}"
+        # Fall off the end on success instead of calling `exit 0` inside
+        # `bash -el` (an explicit `exit` in a login shell sources Ubuntu's
+        # ~/.bash_logout, where `clear_console -q` exits 1 without a TTY).
+        if [ "${build_rc}" -ne 0 ]; then
+          exit "${build_rc}"
+        fi
 
     - name: Report Warnings
       if: always()
