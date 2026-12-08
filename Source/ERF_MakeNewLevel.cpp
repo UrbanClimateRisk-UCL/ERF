@@ -43,7 +43,7 @@ void sync_urb_frac_from_lsm (int lev,
         ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept {
             const Real val = src_arr(i, j, 0);
             if (std::isfinite(val) && val > Real(-9990.0) && val < Real(0.5) * undef) {
-                dst_arr(i, j, 0) = amrex::min(amrex::max(val, zero), one);
+                dst_arr(i, j, 0) = amrex::min(amrex::max(val, Real(0.0)), Real(1.0));
             }
         });
     }
