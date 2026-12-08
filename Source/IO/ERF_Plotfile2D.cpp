@@ -598,6 +598,12 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
                 lsm.Get_Data_Ptr(lev, "noahmp_water_vapor_mixing_ratio_2m_bare");
             near_surface_sources.native_vegetation_fraction =
                 lsm.Get_Data_Ptr(lev, "noahmp_vegetation_fraction");
+            near_surface_sources.native_temperature_urban =
+                lsm.Get_Data_Ptr(lev, "noahmp_temperature_2m_urban");
+            near_surface_sources.native_mixing_ratio_urban =
+                lsm.Get_Data_Ptr(lev, "noahmp_water_vapor_mixing_ratio_2m_urban");
+            near_surface_sources.native_urban_fraction =
+                lsm.Get_Data_Ptr(lev, "noahmp_urban_fraction");
             near_surface_sources.theta_surface =
                 m_SurfaceLayer ? m_SurfaceLayer->get_t_surf(lev) : nullptr;
             near_surface_sources.theta_star =

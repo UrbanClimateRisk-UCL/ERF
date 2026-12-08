@@ -286,7 +286,7 @@ NOAHMP::read_results (const MFIter& mfi,
 
     // (6) Copy Noahmp results to ERF (device; from pinned buffer): per-field math
     // (flux ÷rho, -9999 fill guard, sentinels, soil loop), deliberately not table-driven.
-    ParallelFor(gbx, [=,Cp_d_d=Cp_d,L_v_d=L_v,lsm_undefined_d=lsm_undefined]
+    ParallelFor(gbx, [=,Cp_d_d=Cp_d,lsm_undefined_d=lsm_undefined]
                          AMREX_GPU_DEVICE (int i, int j, int k) noexcept
     {
         // Limit indices to the valid box. FillBoundary will pick these up below.
@@ -299,15 +299,15 @@ NOAHMP::read_results (const MFIter& mfi,
         // the 2D MFs carry 1 ghost cell for averaging.
         const Real hfx_lsm = noah_output_arr(ii,jj,0,NoahmpOutputComp::hfx);
         const noahmp_result_policy::CellPolicy cell_policy(hfx_lsm);
-        // Noah-MP returns HFX,LH [W/m2] and TAU [N/m2] (rho included); divide by
-        // rho for the kinematic MOST form ERF stores. Exner factor on t_flux is
-        // omitted to match WRF (<~1% error near surface, ~6-7% at p~800 hPa).
+        // Noah-MP returns HFX [W/m2], QFX [kg/m2/s], and TAU [N/m2] (rho included);
+        // divide by rho for the kinematic MOST form ERF stores. Using QFX directly
+        // avoids the SLUCM (ELL = 2.442e6) vs ERF (L_v = 2.5e6) mismatch.
         const Real rho_l = CONS(ii,jj,k,Rho_comp);
         const auto fluxes = cell_policy.select_fluxes(
-            noah_output_arr(ii,jj,0,NoahmpOutputComp::lh),
+            noah_output_arr(ii,jj,0,NoahmpOutputComp::o_qfx),
             noah_output_arr(ii,jj,0,NoahmpOutputComp::tau_ew),
             noah_output_arr(ii,jj,0,NoahmpOutputComp::tau_ns),
-            rho_l, Cp_d_d, L_v_d, lsm_undefined_d);
+            rho_l, Cp_d_d, lsm_undefined_d);
         t_flux_arr(i,j,k) = fluxes.temperature;
         q_flux_arr(i,j,k) = fluxes.mixing_ratio;
         tau13_arr(i,j,k)  = fluxes.tau_ew;
@@ -324,6 +324,11 @@ NOAHMP::read_results (const MFIter& mfi,
         }
         NOAHMP_RESULT_FIELDS(NOAHMP_COPY_RESULT)
 #undef NOAHMP_COPY_RESULT
+            // Convert SLUCM 2-m specific humidity Q2_URB2D [kg/kg] to dry-air mixing
+            // ratio [kg/kg] so it matches Q2MVXY/Q2MBXY inside ERF_NearSurfaceDiagnostics.
+            if (Q2URB_o(i,j,0) != lsm_undefined_d) {
+                Q2URB_o(i,j,0) = Q2URB_o(i,j,0) / (Real(1.0) - Q2URB_o(i,j,0));
+            }
             // Not computed by this core -> sentinel, not a misleading 0.
             SMSTAV_o(i,j,0) = lsm_undefined_d;
             SMSTOT_o(i,j,0) = lsm_undefined_d;

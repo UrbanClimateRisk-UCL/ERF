@@ -39,7 +39,15 @@ bool result_is_valid_for_output (amrex::Real value, int output_comp) noexcept
         output_comp == NoahmpOutputComp::o_noahmp_q2m_bare) {
         return value >= amrex::Real(0.0);
     }
-    if (output_comp == NoahmpOutputComp::o_noahmp_fveg) {
+    if (output_comp == NoahmpOutputComp::o_noahmp_t2m_urb) {
+        return value > amrex::Real(0.0);
+    }
+    if (output_comp == NoahmpOutputComp::o_noahmp_q2m_urb) {
+        // SLUCM Q2_URB2D is specific humidity in [0, 1); converted to mixing ratio on copy.
+        return value >= amrex::Real(0.0) && value < amrex::Real(1.0);
+    }
+    if (output_comp == NoahmpOutputComp::o_noahmp_fveg ||
+        output_comp == NoahmpOutputComp::o_noahmp_frc_urb) {
         return value >= amrex::Real(0.0) && value <= amrex::Real(1.0);
     }
     if (output_comp == NoahmpOutputComp::o_znt) {
@@ -79,21 +87,20 @@ struct CellPolicy
     }
 
     AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-    FluxSelection select_fluxes (amrex::Real latent_heat_flux,
+    FluxSelection select_fluxes (amrex::Real moisture_flux,
                                  amrex::Real tau_ew_value,
                                  amrex::Real tau_ns_value,
                                  amrex::Real density,
                                  amrex::Real cp_d,
-                                 amrex::Real latent_heat,
                                  amrex::Real undefined_value) const noexcept
     {
         if (!processed) {
             return {undefined_value, undefined_value, undefined_value, undefined_value};
         }
         return {hfx / (density * cp_d),
-                latent_heat_flux / (density * latent_heat),
-                tau_ew_value / density,
-                tau_ns_value / density};
+                result_is_valid(moisture_flux) ? moisture_flux / density : undefined_value,
+                result_is_valid(tau_ew_value) ? tau_ew_value / density : undefined_value,
+                result_is_valid(tau_ns_value) ? tau_ns_value / density : undefined_value};
     }
 };
 

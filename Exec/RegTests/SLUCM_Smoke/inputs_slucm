@@ -64,7 +64,7 @@ erf.plot_vars_1 = density x_velocity y_velocity z_velocity temp theta pressure q
 erf.plotfile2d_type_1 = netcdf
 erf.plot2d_file_1     = plt2d
 erf.plot2d_int_1      = 300
-erf.plot2d_vars_1     = urb_frac landmask t_surf u_star z0 albedo grdflx sensible_heat_flux latent_heat_flux sw_flux_dn lw_flux_dn t_sfc sfc_emis
+erf.plot2d_vars_1     = urb_frac landmask t_surf u_star z0 albedo grdflx sensible_heat_flux latent_heat_flux sw_flux_dn lw_flux_dn t_sfc sfc_emis temperature_2m water_vapor_mixing_ratio_2m
 
 # SOLVER CHOICE
 erf.alpha_T = 0.0

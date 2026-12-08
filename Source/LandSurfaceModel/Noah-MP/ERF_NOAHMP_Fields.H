@@ -24,7 +24,11 @@
     X(noahmp_water_vapor_mixing_ratio_2m_bare)                                \
     X(noahmp_vegetation_fraction)                                             \
     /* surface roughness handed to the surface layer (MOST z0 over land) */   \
-    X(znt)
+    X(znt)                                                                    \
+    /* urban 2-m tile diagnostics (SLUCM; blended into unified 2-m output) */ \
+    X(noahmp_temperature_2m_urban)                                            \
+    X(noahmp_water_vapor_mixing_ratio_2m_urban)                               \
+    X(noahmp_urban_fraction)
 
 // Forcing ERF -> Noah-MP, mechanical 1:1 copies: X( ERF comp, NoahmpIO member ).
 // 3D members use the k/j transpose MEMBER(i,1,j); 2D use MEMBER(i,j).
@@ -67,7 +71,11 @@
     X(    o_noahmp_q2m_veg,  Q2MVXY )                                         \
     X(    o_noahmp_q2m_bare, Q2MBXY )                                         \
     X(    o_noahmp_fveg,     FVEGXY )                                         \
-    X(    o_znt,        ZNT       )
+    X(    o_znt,        ZNT       )                                           \
+    X(    o_qfx,        QFX       )                                           \
+    X(    o_noahmp_t2m_urb,  th2_urb2d )                                      \
+    X(    o_noahmp_q2m_urb,  q2_urb2d  )                                      \
+    X(    o_noahmp_frc_urb,  frc_urb2d )
 
 #define NOAHMP_OUTPUT_2D_FIELDS(X) NOAHMP_OUTPUT_2D_FIELDS_HEAD(X)            \
                                    NOAHMP_OUTPUT_2D_FIELDS_TAIL(X)
@@ -94,7 +102,10 @@
     X(   Q2MVXY_o,         noahmp_water_vapor_mixing_ratio_2m_vegetated, o_noahmp_q2m_veg ) \
     X(   Q2MBXY_o,         noahmp_water_vapor_mixing_ratio_2m_bare,      o_noahmp_q2m_bare) \
     X(   FVEGXY_o,         noahmp_vegetation_fraction, o_noahmp_fveg       ) \
-    X(   ZNT_o,            znt,               o_znt         )
+    X(   ZNT_o,            znt,               o_znt         )                  \
+    X(   TH2URB_o,         noahmp_temperature_2m_urban, o_noahmp_t2m_urb    ) \
+    X(   Q2URB_o,          noahmp_water_vapor_mixing_ratio_2m_urban, o_noahmp_q2m_urb ) \
+    X(   FRCURB_o,         noahmp_urban_fraction,       o_noahmp_frc_urb    )
 
 // ---------------------------------------------------------------------------
 //  Reusable field emitters -- the per-row action applied when a registry is

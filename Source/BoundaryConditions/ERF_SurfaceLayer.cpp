@@ -1112,25 +1112,38 @@ SurfaceLayer::compute_sfc_params_from_lsm_fluxes (const int& lev,
 
         ParallelFor(vbx, [=] AMREX_GPU_DEVICE(int i, int j, int /*k*/) noexcept
         {
-            int is_land = (lmask_arr) ? lmask_arr(i,j,0) : 1;
-            // Skip cells the LSM did not have a valid flux (lsm_undefined).
-            if (is_land && lsm_t_flux_arr && lsm_t_flux_arr(i,j,0) < lsm_undefined) {
+            const bool is_land = (lmask_arr) ? (lmask_arr(i,j,0) != 0) : true;
+            const Real t_flux_val = lsm_t_flux_arr ? lsm_t_flux_arr(i,j,0) : lsm_undefined;
+            const Real q_flux_val = lsm_q_flux_arr ? lsm_q_flux_arr(i,j,0) : lsm_undefined;
+            const Real tau13_val  = lsm_tau13_arr  ? lsm_tau13_arr(i,j,0)  : lsm_undefined;
+            const Real tau23_val  = lsm_tau23_arr  ? lsm_tau23_arr(i,j,0)  : lsm_undefined;
+            // Require every flux component consumed below to be valid; otherwise
+            // retain the freshly calculated MOST parameters instead of injecting
+            // lsm_undefined sentinels into u_star/q_star/olen.
+            if (surface_layer_stress::lsm_flux_bundle_is_valid(
+                    is_land, has_moisture,
+                    static_cast<bool>(lsm_t_flux_arr), t_flux_val,
+                    static_cast<bool>(lsm_q_flux_arr), q_flux_val,
+                    static_cast<bool>(lsm_tau13_arr),  tau13_val,
+                    static_cast<bool>(lsm_tau23_arr),  tau23_val,
+                    lsm_undefined)) {
                 Real rho = cons_arr(i,j,klo,Rho_comp);
                 Real Thd = cons_arr(i,j,klo,RhoTheta_comp) / rho;
                 Real qv  = (has_moisture) ? cons_arr(i,j,klo,RhoQ1_comp) / rho : zero;
                 Real Thv = Thd * (one + epsv*qv);
-                Real tau = std::sqrt( lsm_tau13_arr(i,j,0)*lsm_tau13_arr(i,j,0)
-                                    + lsm_tau23_arr(i,j,0)*lsm_tau23_arr(i,j,0) );
+                Real tau = std::sqrt( tau13_val*tau13_val + tau23_val*tau23_val );
                 u_star_arr(i,j,0) = amrex::max(std::sqrt(tau),eps);
-                if (lsm_t_flux_arr(i,j,0)>=zero) {
-                    t_star_arr(i,j,0) = amrex::min(-lsm_t_flux_arr(i,j,0) / u_star_arr(i,j,0),-eps);
+                if (t_flux_val>=zero) {
+                    t_star_arr(i,j,0) = amrex::min(-t_flux_val / u_star_arr(i,j,0),-eps);
                 } else {
-                    t_star_arr(i,j,0) = amrex::max(-lsm_t_flux_arr(i,j,0) / u_star_arr(i,j,0),eps);
+                    t_star_arr(i,j,0) = amrex::max(-t_flux_val / u_star_arr(i,j,0),eps);
                 }
-                if (lsm_q_flux_arr(i,j,0)>=zero) {
-                    q_star_arr(i,j,0) = amrex::min(-lsm_q_flux_arr(i,j,0) / u_star_arr(i,j,0),-eps);
-                } else {
-                    q_star_arr(i,j,0) = amrex::max(-lsm_q_flux_arr(i,j,0) / u_star_arr(i,j,0),eps);
+                if (has_moisture) {
+                    if (q_flux_val>=zero) {
+                        q_star_arr(i,j,0) = amrex::min(-q_flux_val / u_star_arr(i,j,0),-eps);
+                    } else {
+                        q_star_arr(i,j,0) = amrex::max(-q_flux_val / u_star_arr(i,j,0),eps);
+                    }
                 }
                 olen_arr(i,j,0)   = ( u_star_arr(i,j,0) * u_star_arr(i,j,0) * Thv ) /
                                     ( KAPPA * CONST_GRAV * t_star_arr(i,j,0) );

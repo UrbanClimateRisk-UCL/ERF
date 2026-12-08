@@ -1,6 +1,8 @@
 #ifndef ERF_SURFACE_LAYER_STRESS_H_
 #define ERF_SURFACE_LAYER_STRESS_H_
 
+#include <cmath>
+
 #include "AMReX_GpuQualifiers.H"
 #include "AMReX_REAL.H"
 
@@ -40,7 +42,37 @@ bool
 lsm_flux_is_valid(
   bool has_flux, bool is_land, amrex::Real flux, amrex::Real undefined)
 {
-  return has_flux && is_land && flux < undefined;
+  return has_flux && is_land && std::isfinite(flux) && flux < undefined;
+}
+
+/**
+ * Validate the full flux bundle required by compute_sfc_params_from_lsm_fluxes
+ * before overwriting freshly computed MOST surface-layer parameters.
+ * Moisture flux is required only for moist runs.
+ */
+AMREX_GPU_HOST_DEVICE
+AMREX_FORCE_INLINE
+bool
+lsm_flux_bundle_is_valid(
+  bool is_land,
+  bool has_moisture,
+  bool has_t_flux,
+  amrex::Real t_flux,
+  bool has_q_flux,
+  amrex::Real q_flux,
+  bool has_tau13,
+  amrex::Real tau13,
+  bool has_tau23,
+  amrex::Real tau23,
+  amrex::Real undefined)
+{
+  const bool valid_t = lsm_flux_is_valid(has_t_flux, is_land, t_flux, undefined);
+  const bool valid_tau =
+    lsm_flux_is_valid(has_tau13, is_land, tau13, undefined) &&
+    lsm_flux_is_valid(has_tau23, is_land, tau23, undefined);
+  const bool valid_q =
+    !has_moisture || lsm_flux_is_valid(has_q_flux, is_land, q_flux, undefined);
+  return valid_t && valid_tau && valid_q;
 }
 
 struct FaceStressResult
