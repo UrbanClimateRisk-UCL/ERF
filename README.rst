@@ -1,6 +1,14 @@
 Energy Research and Forecasting (ERF): An atmospheric modeling code
 ----
 
+.. note::
+   This repository (``UrbanClimateRisk-UCL/ERF``) is an independent research fork of
+   `erf-model/ERF <https://github.com/erf-model/ERF>`_ maintained by the Urban Climate Risk
+   group (Department of Risk and Disaster Reduction, University College London) for urban
+   climate modelling (including Noah-MP / SLUCM urban-tile coupling). It is distributed under
+   the upstream BSD-3-Clause license (see ``LICENSE.md``) and is not endorsed by the U.S.
+   Department of Energy or the upstream ERF national-laboratory developers.
+
 `ERF` is built upon the `AMReX <https://amrex-codes.github.io/amrex/>`_ software framework
 for massively parallel block-structured applications.
 

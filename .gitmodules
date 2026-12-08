@@ -9,12 +9,9 @@
 	shallow = true
 [submodule "Submodules/Noah-MP"]
 	path = Submodules/Noah-MP
-	# TEMPORARY (SLUCM development branch only): redirected to a personal fork so
-	# the urban-tile Fortran is fetchable while it is under review. REVERT to
-	# https://github.com/erf-model/noahmp.git and re-pin to an upstream commit
-	# before merging -- see Source/LandSurfaceModel/Noah-MP/dev/plan-slucm-coupling.md
-	# risk 7.13.
-	url = https://github.com/sunt05/noahmp.git
+	# Points to UrbanClimateRisk-UCL/noahmp (slucm-tile branch) for the ERF
+	# Noah-MP + SLUCM urban-tile Fortran driver.
+	url = https://github.com/UrbanClimateRisk-UCL/noahmp.git
 	shallow = false
 [submodule "Submodules/WW3"]
 	path = Submodules/WW3
