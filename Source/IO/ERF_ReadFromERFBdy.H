@@ -14,8 +14,14 @@ erfbdy_time_bracket(double simulation_start_time,
                     double bdy_time_interval,
                     int ntimes);
 
+// Return whether an erfbdy Header explicitly marks physical boundary velocities.
+bool
+erfbdy_header_has_physical_velocity_marker(const std::string& bdy_file_name);
+
 // Read metadata and time values from erfbdy Header.
-// Returns bdy_time_interval.
+// Returns bdy_time_interval. When require_physical_velocity_marker is true
+// (WRFInput caches), aborts if the header lacks the physical-velocity marker
+// to prevent silently loading legacy map-factor-scaled (U/m, V/m) caches.
 double
 read_times_from_erfbdy(const std::string& bdy_file_name,
                        int& ntimes,
@@ -23,7 +29,8 @@ read_times_from_erfbdy(const std::string& bdy_file_name,
                        int& real_width,
                        amrex::Vector<double>& bdy_times,
                        double& start_bdy_time,
-                       double& final_bdy_time);
+                       double& final_bdy_time,
+                       bool require_physical_velocity_marker = false);
 
 // Read a single time index from erfbdy file.
 void

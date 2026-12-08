@@ -112,6 +112,8 @@ convert_wrfbdy_data (const int itime,
                      std::unique_ptr<MultiFab>& wrf_RDNW,
                      std::unique_ptr<MultiFab>& wrf_PHB,
                      std::unique_ptr<MultiFab>& z_phys_nd,
+                     const MultiFab& mf_uy,
+                     const MultiFab& mf_vx,
                      const iMultiFab* mask_u,
                      const iMultiFab* mask_v,
                      const iMultiFab* mask_c,
@@ -220,6 +222,9 @@ convert_wrfbdy_data (const int itime,
 
         // Physical heights for rebalancing
         const Array4<const Real>& z_arr = z_phys_nd->const_array(mfi);
+        // Staggered map scale factors for WRF velocity decoupling (U/m_uy, V/m_vx)
+        const Array4<const Real>& mf_uy_arr = mf_uy.const_array(mfi);
+        const Array4<const Real>& mf_vx_arr = mf_vx.const_array(mfi);
 
         // New z values
         ParallelFor(bx_t, bx_u, bx_v,
@@ -312,7 +317,9 @@ convert_wrfbdy_data (const int itime,
                           + mub_arr(i,j,0) + mub_arr(i-1,j,0)) * myhalf;
                 }
                 Real xmu_mult    = c1h_arr(0,0,k) * xmu + c2h_arr(0,0,k);
-                Real new_bdy     = bdy_u_arr(i,j,k) / xmu_mult;
+                // WRF wrfbdy stores U coupled as (c1h*mu + c2h) * U_phys / mapfac_uy;
+                // restore physical velocity [m/s] once here for all boundary consumers.
+                Real new_bdy     = (bdy_u_arr(i,j,k) / xmu_mult) * mf_uy_arr(i,j,0);
                 bdy_u_tmp(i,j,k) = new_bdy;
             }
         });
@@ -331,7 +338,9 @@ convert_wrfbdy_data (const int itime,
                            + mub_arr(i,j,0) + mub_arr(i,j-1,0) ) * myhalf;
                 }
                 Real xmu_mult    = c1h_arr(0,0,k) * xmu + c2h_arr(0,0,k);
-                Real new_bdy     = bdy_v_arr(i,j,k) / xmu_mult;
+                // WRF wrfbdy stores V coupled as (c1h*mu + c2h) * V_phys / mapfac_vx;
+                // restore physical velocity [m/s] once here for all boundary consumers.
+                Real new_bdy     = (bdy_v_arr(i,j,k) / xmu_mult) * mf_vx_arr(i,j,0);
                 bdy_v_tmp(i,j,k) = new_bdy;
             }
         });
@@ -564,6 +573,8 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
                               const MultiFab& yvel,
                               const MultiFab& cons,
                               const MultiFab& rho0,
+                              const MultiFab& mf_uy,
+                              const MultiFab& mf_vx,
                               Array<MultiFab*, AMREX_SPACEDIM>& area_vec,
                               const Geometry& geom,
                               const bool& use_moist,
@@ -591,7 +602,7 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
         read_and_convert_from_wrfbdy(itime-1,nc_bdy_file,
                                      bdy_data_xlo, bdy_data_xhi, bdy_data_ylo, bdy_data_yhi,
                                      wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd,
-                                     xvel, yvel, cons, rho0, area_vec, geom,
+                                     xvel, yvel, cons, rho0, mf_uy, mf_vx, area_vec, geom,
                                      use_moist, rebalance_wrf_state, domain_bcs_type_h, real_width, bdy_time_interval,
                                      is_anelastic, false);
     }
@@ -1019,16 +1030,16 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
         std::unique_ptr<iMultiFab> mask_v = OwnerMask(yvel, geom.periodicity());
 
         if (do_tendency) {
-            convert_wrfbdy_data(itime-1, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-            convert_wrfbdy_data(itime-1, domain, bdy_data_xhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-            convert_wrfbdy_data(itime-1, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-            convert_wrfbdy_data(itime-1, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+            convert_wrfbdy_data(itime-1, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+            convert_wrfbdy_data(itime-1, domain, bdy_data_xhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+            convert_wrfbdy_data(itime-1, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+            convert_wrfbdy_data(itime-1, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
         }
 
-        convert_wrfbdy_data(itime, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-        convert_wrfbdy_data(itime, domain, bdy_data_xhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-        convert_wrfbdy_data(itime, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
-        convert_wrfbdy_data(itime, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+        convert_wrfbdy_data(itime, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+        convert_wrfbdy_data(itime, domain, bdy_data_xhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+        convert_wrfbdy_data(itime, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+        convert_wrfbdy_data(itime, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
 
         if (is_anelastic) {
             if (do_tendency) {

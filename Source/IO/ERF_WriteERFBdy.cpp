@@ -53,6 +53,10 @@ void InitERFBdyFile(const std::string& bdy_file_name,
         HeaderFile << domain.smallEnd(0) << " " << domain.smallEnd(1) << " " << domain.smallEnd(2) << "\n";
         HeaderFile << domain.bigEnd(0) << " " << domain.bigEnd(1) << " " << domain.bigEnd(2) << "\n";
 
+        // Velocity convention marker so WRFInput readers can distinguish
+        // physical-velocity caches from legacy map-factor-scaled (U/m, V/m) ones.
+        HeaderFile << "velocity_convention: physical\n";
+
         HeaderFile.close();
     }
 
