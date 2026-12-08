@@ -618,19 +618,131 @@ TEST(NearSurfaceDiagnostics, NativeBundleAggregationHonorsTileFractions)
     ASSERT_GT(std::abs(erroneously_reconverted - expected_mixing_ratio), tolerance);
     EXPECT_NEAR(mixed_result.mixing_ratio, expected_mixing_ratio, tolerance);
     EXPECT_GT(std::abs(mixed_result.mixing_ratio - erroneously_reconverted), tolerance);
+
+    const NativeBundle urban_mixed{300.0, 280.0, 0.004, 0.001, 0.25, 305.0, 0.003, 0.6};
+    const auto urban_result = aggregate_native_bundle(urban_mixed);
+    // Rural aggregate: T = 285.0 K, q = 0.00175; blended with 0.6 * urban:
+    // T = 0.4 * 285 + 0.6 * 305 = 297.0 K; q = 0.4 * 0.00175 + 0.6 * 0.003 = 0.0025.
+    EXPECT_NEAR(urban_result.temperature, 297.0, diagnostic_test_tolerance(297.0));
+    EXPECT_NEAR(urban_result.mixing_ratio, 0.0025, diagnostic_test_tolerance(0.0025));
 }
 
 // Motivation: One invalid Noah-MP component must reject the complete native
 // bundle so unified output cannot mix a native tile with a MOST fallback.
+// When urban_fraction > 0, each requested urban component must also be valid;
+// when urban_fraction == 0, urban diagnostics are not required.
 TEST(NearSurfaceDiagnostics, NativeBundleValidationRejectsInvalidComponents)
 {
     using near_surface_diagnostics::NativeBundle;
+    using near_surface_diagnostics::aggregate_native_bundle;
     using near_surface_diagnostics::native_bundle_is_valid;
+    using near_surface_diagnostics::native_bundle_mixing_ratio_is_valid;
+    using near_surface_diagnostics::native_bundle_temperature_is_valid;
 
     EXPECT_TRUE(native_bundle_is_valid(NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5}));
     EXPECT_FALSE(native_bundle_is_valid(NativeBundle{-9999.0, 280.0, 0.004, 0.001, 0.5}));
     EXPECT_FALSE(native_bundle_is_valid(NativeBundle{300.0, 280.0, -0.001, 0.001, 0.5}));
     EXPECT_FALSE(native_bundle_is_valid(NativeBundle{300.0, 280.0, 0.004, 0.001, 1.1}));
+
+    // f_urb = 0 ignores missing urban diagnostics.
+    const NativeBundle rural_only{300.0, 280.0, 0.004, 0.001, 0.5,
+                                  lsm_undefined, lsm_undefined, 0.0};
+    EXPECT_TRUE(native_bundle_is_valid(rural_only));
+
+    // f_urb = 0.6 with valid urban diagnostics passes both checks.
+    const NativeBundle valid_urban{300.0, 280.0, 0.004, 0.001, 0.5,
+                                   305.0, 0.003, 0.6};
+    EXPECT_TRUE(native_bundle_is_valid(valid_urban));
+
+    // f_urb = 0.6 with missing urban temperature rejects temperature & full bundle.
+    const NativeBundle missing_t_urb{300.0, 280.0, 0.004, 0.001, 0.5,
+                                     lsm_undefined, 0.003, 0.6};
+    EXPECT_FALSE(native_bundle_temperature_is_valid(missing_t_urb));
+    EXPECT_TRUE(native_bundle_mixing_ratio_is_valid(missing_t_urb));
+    EXPECT_FALSE(native_bundle_is_valid(missing_t_urb));
+
+    // f_urb = 0.6 with missing urban humidity rejects humidity but allows dry T-only.
+    const NativeBundle missing_q_urb{300.0, 280.0, 0.004, 0.001, 0.5,
+                                     305.0, lsm_undefined, 0.6};
+    EXPECT_TRUE(native_bundle_temperature_is_valid(missing_q_urb));
+    EXPECT_FALSE(native_bundle_mixing_ratio_is_valid(missing_q_urb));
+    EXPECT_FALSE(native_bundle_is_valid(missing_q_urb));
+
+    // f_urb = 1.0 requires valid urban fields and returns the pure urban value.
+    const NativeBundle pure_urban{300.0, 280.0, 0.004, 0.001, 0.5,
+                                  305.0, 0.003, 1.0};
+    EXPECT_TRUE(native_bundle_is_valid(pure_urban));
+    const auto pure_agg = aggregate_native_bundle(pure_urban);
+    EXPECT_NEAR(pure_agg.temperature, 305.0, diagnostic_test_tolerance(305.0));
+    EXPECT_NEAR(pure_agg.mixing_ratio, 0.003, diagnostic_test_tolerance(0.003));
+    EXPECT_FALSE(native_bundle_temperature_is_valid(
+        NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, lsm_undefined, 0.003, 1.0}));
+
+    // Out-of-range or undefined urban fraction is always rejected.
+    EXPECT_FALSE(native_bundle_temperature_is_valid(
+        NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, 305.0, 0.003, -0.1}));
+    EXPECT_FALSE(native_bundle_temperature_is_valid(
+        NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, 305.0, 0.003, 1.2}));
+    EXPECT_FALSE(native_bundle_temperature_is_valid(
+        NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, 305.0, 0.003, lsm_undefined}));
+}
+
+// Motivation: End-to-end near_surface_diagnostics::fill() must not silently
+// report a rural-only LSMLand value when urban_fraction > 0 and a requested
+// urban diagnostic is missing, while dry temperature-only output must not
+// require urban humidity.
+TEST(NearSurfaceDiagnostics, FillEnforcesCompleteUrbanNativeBundle)
+{
+    const auto ba = make_test_slab_boxarray();
+    const amrex::DistributionMapping dm(ba);
+    amrex::MultiFab tv(ba, dm, 1, 0), tb(ba, dm, 1, 0);
+    amrex::MultiFab qv(ba, dm, 1, 0), qb(ba, dm, 1, 0), fv(ba, dm, 1, 0);
+    amrex::MultiFab tu(ba, dm, 1, 0), qu(ba, dm, 1, 0), fu(ba, dm, 1, 0);
+    tv.setVal(amrex::Real(300.0));
+    tb.setVal(amrex::Real(280.0));
+    qv.setVal(amrex::Real(0.004));
+    qb.setVal(amrex::Real(0.002));
+    fv.setVal(amrex::Real(0.5));
+    tu.setVal(lsm_undefined);
+    qu.setVal(amrex::Real(0.003));
+    fu.setVal(amrex::Real(0.6));
+
+    near_surface_diagnostics::Sources src;
+    src.native_temperature_vegetated = &tv;
+    src.native_temperature_bare = &tb;
+    src.native_mixing_ratio_vegetated = &qv;
+    src.native_mixing_ratio_bare = &qb;
+    src.native_vegetation_fraction = &fv;
+    src.native_temperature_urban = &tu;
+    src.native_mixing_ratio_urban = &qu;
+    src.native_urban_fraction = &fu;
+    src.moist = true;
+    src.has_lsm = true;
+
+    // Missing urban temperature with f_urb=0.6 -> rejected (Missing, not LSMLand).
+    amrex::MultiFab dst(ba, dm, 3, 0);
+    near_surface_diagnostics::fill(dst, 0, 1, 2, src);
+    EXPECT_EQ(dst.min(0), amrex::Real(-999.0));
+    EXPECT_EQ(dst.min(1), amrex::Real(-999.0));
+    EXPECT_EQ(dst.min(2), surface_diagnostics::to_plot_value(
+        surface_diagnostics::SurfaceDiagnosticSource::Missing));
+
+    // Valid urban temperature + missing urban humidity: moist request rejected,
+    // but dry temperature-only request succeeds with blended urban temperature.
+    tu.setVal(amrex::Real(310.0));
+    qu.setVal(lsm_undefined);
+    near_surface_diagnostics::fill(dst, 0, 1, 2, src);
+    EXPECT_EQ(dst.min(0), amrex::Real(-999.0));
+    EXPECT_EQ(dst.min(2), surface_diagnostics::to_plot_value(
+        surface_diagnostics::SurfaceDiagnosticSource::Missing));
+
+    src.moist = false;
+    amrex::MultiFab dst_dry(ba, dm, 2, 0);
+    near_surface_diagnostics::fill(dst_dry, 0, -1, 1, src);
+    // Rural mean T = 290.0 K; 0.4*290 + 0.6*310 = 302.0 K.
+    EXPECT_NEAR(dst_dry.min(0), amrex::Real(302.0), diagnostic_test_tolerance(302.0));
+    EXPECT_EQ(dst_dry.min(1), surface_diagnostics::to_plot_value(
+        surface_diagnostics::SurfaceDiagnosticSource::LSMLand));
 }
 
 // Motivation: The diagnostic profile must reuse ERF's active integrated MOST

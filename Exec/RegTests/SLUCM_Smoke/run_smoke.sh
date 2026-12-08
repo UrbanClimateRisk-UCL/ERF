@@ -74,15 +74,15 @@ echo "[smoke] generating synthetic wrfinput"
 python3 "$ERF_ROOT/Tests/Utils/make_synthetic_wrfinput.py" \
     -o "$WORK/wrfinput_urban_d01" \
     --start-date 2020-07-01_19:00:00 --julyr 2020 --julday 183 --gmt 19.0 \
-    --lat 40.0 --lon -105.0 --u 1.0 --v 0.0 \
+    --lat 40.0 --lon -105.0 --u 1.0 --v 0.0 --urban-fraction 0.3 \
     > "$WORK/make_wrfinput.log"
 
-for CASE in urban rural; do
+for CASE in urban urban_ah rural; do
     RUNDIR=$WORK/$CASE
     mkdir -p "$RUNDIR"
     cp "$WORK/wrfinput_urban_d01" "$RUNDIR/"
     cp "$SCRIPT_DIR/inputs_slucm" "$RUNDIR/"
-    if [ "$CASE" = urban ]; then
+    if [ "$CASE" = urban ] || [ "$CASE" = urban_ah ]; then
         cp "$SCRIPT_DIR/namelist.erf" "$RUNDIR/namelist.erf"
     else
         sed 's/^ SF_URBAN_PHYSICS = 1/ SF_URBAN_PHYSICS = 0/' \
@@ -91,7 +91,13 @@ for CASE in urban rural; do
             || { echo "ERROR: control namelist rewrite failed" >&2; exit 1; }
     fi
     ln -sf "$NOAHMP_DRV/NoahmpTable.TBL" "$RUNDIR/NoahmpTable.TBL"
-    ln -sf "$NOAHMP_DRV/URBPARM.TBL"     "$RUNDIR/URBPARM.TBL"
+    if [ "$CASE" = urban_ah ]; then
+        sed 's/^AHOPTION: 0/AHOPTION: 1/' "$NOAHMP_DRV/URBPARM.TBL" > "$RUNDIR/URBPARM.TBL"
+        grep -q "^AHOPTION: 1" "$RUNDIR/URBPARM.TBL" \
+            || { echo "ERROR: AHOPTION rewrite failed" >&2; exit 1; }
+    else
+        ln -sf "$NOAHMP_DRV/URBPARM.TBL" "$RUNDIR/URBPARM.TBL"
+    fi
     ln -sf "$RRTMGP/rrtmgp/data/rrtmgp-data-sw-g224-2018-12-04.nc"          "$RUNDIR/"
     ln -sf "$RRTMGP/rrtmgp/data/rrtmgp-data-lw-g256-2018-12-04.nc"          "$RUNDIR/"
     ln -sf "$RRTMGP/extensions/cloud_optics/rrtmgp-cloud-optics-coeffs-sw.nc" "$RUNDIR/"
@@ -100,22 +106,13 @@ for CASE in urban rural; do
     echo "[smoke] running $CASE (np = $NP)"
     set +e
     if [ "$NP" -gt 1 ]; then
-        # Two overrides are needed to decompose this case, and both are about
-        # ERF/Noah-MP rather than about SLUCM:
-        #
-        #  * Noah-MP asserts every box starts at klo (ERF_NOAHMP_Init.cpp),
-        #    so the split must be in x only. blocking_factor has to drop to 1
-        #    because 10 cells do not divide by the default 8.
-        #  * the 2-D NetCDF plotfile writer hangs on more than one rank -- the
-        #    run stalls at the first plt2d write and never returns. The land
-        #    NetCDF, which is what check_smoke.py reads, is unaffected, so the
-        #    2-D plotfile is simply switched off here.
-        #
-        # Verified 1 rank vs 2 ranks: all 54 land fields bit-identical.
+        # Noah-MP asserts every box starts at klo (ERF_NOAHMP_Init.cpp), so
+        # the split must be in x only. blocking_factor drops to 1 because 10
+        # cells do not divide by the default 8. 2-D NetCDF plotfiles remain
+        # enabled on multi-rank runs (NC_INDEPENDENT per-box writes).
         ( cd "$RUNDIR" && mpirun -np "$NP" "$EXE" inputs_slucm \
               "amr.max_grid_size_x=$MGS_X" amr.max_grid_size_y=10 \
-              amr.max_grid_size_z=20 amr.blocking_factor=1 \
-              erf.plot2d_int_1=-1 > run.log 2>&1 )
+              amr.max_grid_size_z=20 amr.blocking_factor=1 > run.log 2>&1 )
     else
         ( cd "$RUNDIR" && "$EXE" inputs_slucm > run.log 2>&1 )
     fi

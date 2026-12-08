@@ -57,6 +57,9 @@ void fill (MultiFab& dst,
         const auto qv = array_or_empty(sources.native_mixing_ratio_vegetated, mfi);
         const auto qb = array_or_empty(sources.native_mixing_ratio_bare, mfi);
         const auto fv = array_or_empty(sources.native_vegetation_fraction, mfi);
+        const auto tu = array_or_empty(sources.native_temperature_urban, mfi);
+        const auto qu = array_or_empty(sources.native_mixing_ratio_urban, mfi);
+        const auto fu = array_or_empty(sources.native_urban_fraction, mfi);
         const auto ts = array_or_empty(sources.theta_surface, mfi);
         const auto tstar = array_or_empty(sources.theta_star, mfi);
         const auto qs = array_or_empty(sources.mixing_ratio_surface, mfi);
@@ -84,6 +87,11 @@ void fill (MultiFab& dst,
         const bool have_native_mixing_ratio = sources.native_mixing_ratio_vegetated &&
                                                sources.native_mixing_ratio_bare &&
                                                sources.native_vegetation_fraction;
+        const bool have_native_urban = sources.native_urban_fraction != nullptr;
+        const bool have_native_urban_temperature = have_native_urban &&
+                                                   sources.native_temperature_urban != nullptr;
+        const bool have_native_urban_mixing_ratio = have_native_urban &&
+                                                    sources.native_mixing_ratio_urban != nullptr;
         const bool have_most_temperature = sources.theta_surface && sources.theta_star &&
                                            sources.roughness_height && sources.obukhov_length;
         const bool have_most_mixing_ratio = sources.mixing_ratio_surface &&
@@ -108,7 +116,10 @@ void fill (MultiFab& dst,
                 have_native_temperature ? tb(i,j,0) : missing_value,
                 have_native_mixing_ratio ? qv(i,j,0) : missing_value,
                 have_native_mixing_ratio ? qb(i,j,0) : missing_value,
-                (have_native_temperature || have_native_mixing_ratio) ? fv(i,j,0) : missing_value
+                (have_native_temperature || have_native_mixing_ratio) ? fv(i,j,0) : missing_value,
+                have_native_urban_temperature ? tu(i,j,0) : lsm_undefined,
+                have_native_urban_mixing_ratio ? qu(i,j,0) : lsm_undefined,
+                have_native_urban ? fu(i,j,0) : zero
             };
             const bool native_temperature_valid = have_native_temperature &&
                 native_bundle_temperature_is_valid(native_bundle);

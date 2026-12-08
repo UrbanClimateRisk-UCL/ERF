@@ -1,3 +1,5 @@
+#include <limits>
+
 #include "AMReX.H"
 #include "AMReX_MultiFab.H"
 
@@ -225,4 +227,30 @@ TEST(SurfaceLayerStress, DiffusionSrcForMomAppliesSignedBottomStresses)
     old_u + dt * rho_u_rhs[0].array()(0, 0, 0), old_u + dt * tx, Real(1.e-12));
   EXPECT_NEAR(
     old_v + dt * rho_v_rhs[0].array()(0, 0, 0), old_v + dt * ty, Real(1.e-12));
+}
+
+// Motivation: SurfaceLayer parameter reconstruction must require every consumed
+// LSM flux component (t_flux, tau13, tau23, and q_flux when moist) to be valid
+// so lsm_undefined never leaks into u_star/q_star/olen.
+TEST(SurfaceLayerStress, FluxBundleValidationRejectsPartialUndefinedBundles)
+{
+  constexpr Real undef = Real(1.0e34);
+  EXPECT_TRUE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    true, true, true, Real(0.05), true, Real(1.0e-5),
+    true, Real(-0.2), true, Real(0.1), undef));
+  EXPECT_FALSE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    false, true, true, Real(0.05), true, Real(1.0e-5),
+    true, Real(-0.2), true, Real(0.1), undef));
+  EXPECT_FALSE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    true, true, true, Real(0.05), true, undef,
+    true, Real(-0.2), true, Real(0.1), undef));
+  EXPECT_TRUE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    true, false, true, Real(0.05), false, undef,
+    true, Real(-0.2), true, Real(0.1), undef));
+  EXPECT_FALSE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    true, true, true, Real(0.05), true, Real(1.0e-5),
+    true, undef, true, Real(0.1), undef));
+  EXPECT_FALSE(surface_layer_stress::lsm_flux_bundle_is_valid(
+    true, false, true, Real(0.05), true, Real(1.0e-5),
+    true, Real(-0.2), true, std::numeric_limits<Real>::quiet_NaN(), undef));
 }

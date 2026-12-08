@@ -58,7 +58,7 @@ FINITE_FIELDS = [
 
 # Diagnostics that exist only under SF_URBAN_PHYSICS > 0.
 URBAN_DIAGS = ["SH_URB2D", "LH_URB2D", "G_URB2D", "RN_URB2D", "TS_URB2D",
-               "UST_URB2D", "FRC_URB2D", "UTYPE_URB2D"]
+               "UST_URB2D", "FRC_URB2D", "UTYPE_URB2D", "TH2_URB2D", "Q2_URB2D"]
 
 # (field, minimum |urban - control| required on urban cells, units)
 # Thresholds sit far above round-off and far below "the physics blew up": the
@@ -120,9 +120,14 @@ def main(argv=None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--work", required=True,
                    help="directory laid down by run_smoke.sh")
+    p.add_argument("--allow-no-plt2d", action="store_true",
+                   help="explicitly skip 2-D NetCDF temperature_2m/q2m blending checks")
+    p.add_argument("--allow-no-ah", action="store_true",
+                   help="explicitly skip urban_ah coupled AHOPTION=1/ALHOPTION=0 checks")
     args = p.parse_args(argv)
 
     urban_dir = os.path.join(args.work, "urban")
+    urban_ah_dir = os.path.join(args.work, "urban_ah")
     rural_dir = os.path.join(args.work, "rural")
     wrfinput = os.path.join(args.work, "wrfinput_urban_d01")
 
@@ -183,11 +188,74 @@ def main(argv=None) -> int:
         utypes = np.unique(du["UTYPE_URB2D"][mask])
         print(f"urban type on urban cells: {utypes.astype(int).tolist()}")
 
+        # Verify TH2_URB2D and Q2_URB2D are physical (not -9999 sentinels) on urban cells.
+        th2_u = du["TH2_URB2D"][mask]
+        q2_u = du["Q2_URB2D"][mask]
+        if not (np.all(np.isfinite(th2_u)) and np.all((th2_u > 200.0) & (th2_u < 360.0))):
+            failures.append(f"TH2_URB2D out of physical range on urban cells: "
+                            f"[{float(th2_u.min()):g}, {float(th2_u.max()):g}]")
+        if not (np.all(np.isfinite(q2_u)) and np.all((q2_u >= 0.0) & (q2_u < 0.1))):
+            failures.append(f"Q2_URB2D out of physical range on urban cells: "
+                            f"[{float(q2_u.min()):g}, {float(q2_u.max()):g}]")
+        print(f"TH2_URB2D urban range: [{float(th2_u.min()):.2f}, {float(th2_u.max()):.2f}] K, "
+              f"Q2_URB2D range: [{float(q2_u.min()):.5f}, {float(q2_u.max()):.5f}] kg/kg")
+
+        # Verify ERF's 2-D NetCDF temperature_2m and water_vapor_mixing_ratio_2m
+        # blend the urban tile (required unless explicitly opted out via --allow-no-plt2d).
+        plt2d_last = os.path.join(urban_dir, f"plt2d{su[-1][0]:05d}_d01.nc")
+        if not args.allow_no_plt2d:
+            if not os.path.isfile(plt2d_last):
+                failures.append(f"expected 2-D NetCDF plotfile {plt2d_last} is missing")
+            else:
+                with Dataset(plt2d_last) as pnc:
+                    fveg = du["FVEGXY"]
+                    if "temperature_2m" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks temperature_2m")
+                    else:
+                        t2_erf = np.array(pnc.variables["temperature_2m"][:], dtype=np.float64)
+                        if t2_erf.ndim == 3:
+                            t2_erf = t2_erf[0, :, :]
+                        t2_rur = fveg * du["T2MVXY"] + (1.0 - fveg) * du["T2MBXY"]
+                        t2_exp = (1.0 - frc_out) * t2_rur + frc_out * du["TH2_URB2D"]
+                        if not (np.all(np.isfinite(t2_erf[mask])) and np.all(np.isfinite(t2_exp[mask]))):
+                            failures.append("non-finite values in ERF temperature_2m urban comparison")
+                        else:
+                            dt2_err = float(np.abs(t2_erf[mask] - t2_exp[mask]).max())
+                            print(f"ERF temperature_2m vs (1-f)*T2_rur + f*TH2_URB2D on urban cells: "
+                                  f"max |err| {dt2_err:.3g} K")
+                            if not np.isfinite(dt2_err) or dt2_err > 1.0e-3:
+                                failures.append(f"ERF temperature_2m does not match urban-blended 2 m "
+                                                f"temperature (max |err| = {dt2_err:g} K)")
+
+                    if "water_vapor_mixing_ratio_2m" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks water_vapor_mixing_ratio_2m")
+                    else:
+                        q2_erf = np.array(pnc.variables["water_vapor_mixing_ratio_2m"][:], dtype=np.float64)
+                        if q2_erf.ndim == 3:
+                            q2_erf = q2_erf[0, :, :]
+                        q2_rur = fveg * du["Q2MVXY"] + (1.0 - fveg) * du["Q2MBXY"]
+                        # SLUCM Q2_URB2D is specific humidity; ERF converts to mixing ratio q/(1-q).
+                        q2_urb_mr = du["Q2_URB2D"] / (1.0 - du["Q2_URB2D"])
+                        q2_exp = (1.0 - frc_out) * q2_rur + frc_out * q2_urb_mr
+                        if not (np.all(np.isfinite(q2_erf[mask])) and np.all(np.isfinite(q2_exp[mask]))):
+                            failures.append("non-finite values in ERF water_vapor_mixing_ratio_2m urban comparison")
+                        else:
+                            dq2_err = float(np.abs(q2_erf[mask] - q2_exp[mask]).max())
+                            print(f"ERF q2m vs (1-f)*q2_rur + f*q2_urb/(1-q2_urb) on urban cells: "
+                                  f"max |err| {dq2_err:.3g} kg/kg")
+                            if not np.isfinite(dq2_err) or dq2_err > 1.0e-5:
+                                failures.append(f"ERF water_vapor_mixing_ratio_2m does not match urban-blended "
+                                                f"2 m mixing ratio (max |err| = {dq2_err:g} kg/kg)")
+
         # ---- 3. the SLUCM tile closes its own budget -----------------------
         rn, sh, lh, g = (du["RN_URB2D"], du["SH_URB2D"],
                          du["LH_URB2D"], du["G_URB2D"])
         resid = np.abs(rn - (sh + lh - g))[mask]
-        rmax = float(resid.max())
+        if not np.all(np.isfinite(resid)):
+            failures.append("non-finite values in SLUCM tile energy budget residual")
+            rmax = float("nan")
+        else:
+            rmax = float(resid.max())
         print(f"\nSLUCM tile energy budget at step {su[-1][0]} "
               f"(RN_URB = SH_URB + LH_URB - G_URB):")
         print(f"  |RN_URB| max                  {float(np.abs(rn[mask]).max()):12.4f} W m^-2")
@@ -195,8 +263,8 @@ def main(argv=None) -> int:
         print(f"  LH_URB  range                 [{float(lh[mask].min()):.2f}, {float(lh[mask].max()):.2f}] W m^-2")
         print(f"  G_URB   range                 [{float(g[mask].min()):.2f}, {float(g[mask].max()):.2f}] W m^-2")
         print(f"  max residual                  {rmax:12.6f} W m^-2   "
-              f"{'ok' if rmax <= TILE_CLOSURE_TOL else 'FAIL'}")
-        if rmax > TILE_CLOSURE_TOL:
+              f"{'ok' if (np.isfinite(rmax) and rmax <= TILE_CLOSURE_TOL) else 'FAIL'}")
+        if not np.isfinite(rmax) or rmax > TILE_CLOSURE_TOL:
             failures.append(f"the SLUCM tile does not conserve energy: max residual "
                             f"{rmax:g} W m^-2 > {TILE_CLOSURE_TOL:g}")
 
@@ -268,6 +336,61 @@ def main(argv=None) -> int:
         if not ok:
             failures.append(f"{name}: the urban signal is not localised ({note}; "
                             f"urban {mx_u:g}, rural {mx_r:g})")
+
+    # ---- 7. Coupled dry-canyon AHOPTION = 1 / ALHOPTION = 0 check ---------
+    # Note: exact single-call forced AH/ALH isolation on a wet canyon is pinned
+    # in Noah-MP's test_urban_column (ah_isolation). Here we verify the coupled
+    # ERF dry-canyon response at the second Noah-MP firing (step 300), where a
+    # dry urban canyon has LH_URB = 0 and HFX scales by FRC_URB2D * dSH_URB.
+    if not args.allow_no_ah:
+        if not os.path.isdir(urban_ah_dir):
+            failures.append(f"expected urban_ah directory {urban_ah_dir} is missing")
+        else:
+            sah = land_samples(urban_ah_dir)
+            if [s for s, _ in sah] != [s for s, _ in su]:
+                failures.append(
+                    f"urban_ah wrote land output at steps {[s for s, _ in sah]}, "
+                    f"expected {[s for s, _ in su]} to match urban"
+                )
+            else:
+                for step, path in sah:
+                    for name, arr in read(path, FINITE_FIELDS).items():
+                        if not np.all(np.isfinite(arr)):
+                            bad = int((~np.isfinite(arr)).sum())
+                            failures.append(f"urban_ah step {step}: {name} has {bad} non-finite values")
+                su_by_step = dict(su)
+                sah_by_step = dict(sah)
+                ah_step = su[1][0]
+                du1 = read(su_by_step[ah_step])
+                dah1 = read(sah_by_step[ah_step])
+                dsh = dah1["SH_URB2D"][mask] - du1["SH_URB2D"][mask]
+                dlh = dah1["LH_URB2D"][mask] - du1["LH_URB2D"][mask]
+                dhfx = dah1["HFX"][mask] - du1["HFX"][mask]
+                expected_dhfx = frc_in[mask] * dsh
+                if not (np.all(np.isfinite(dsh)) and np.all(np.isfinite(dlh)) and
+                        np.all(np.isfinite(dhfx)) and np.all(np.isfinite(expected_dhfx))):
+                    failures.append("non-finite values in AHOPTION=1 / ALHOPTION=0 comparison")
+                else:
+                    dhfx_err = float(np.abs(dhfx - expected_dhfx).max())
+                    dlh_max = float(np.abs(dlh).max())
+                    dsh_min = float(dsh.min())
+                    print(f"\nCoupled dry-canyon AHOPTION=1 / ALHOPTION=0 check at step {ah_step}:")
+                    print(f"  dSH_URB min                   {dsh_min:12.4f} W m^-2")
+                    print(f"  |dLH_URB| max                 {dlh_max:12.6f} W m^-2")
+                    print(f"  |dHFX - FRC*dSH_URB| max      {dhfx_err:12.6f} W m^-2")
+                    if dsh_min <= 10.0:
+                        failures.append(f"AHOPTION=1 did not add anthropogenic sensible heat "
+                                        f"(min dSH_URB = {dsh_min:g} W m^-2)")
+                    if dlh_max > 1.0e-3:
+                        failures.append(f"AHOPTION=1 leaked into LH_URB despite ALHOPTION=0 "
+                                        f"(max |dLH_URB| = {dlh_max:g} W m^-2)")
+                    # Step 300 is the second Noah-MP firing (step 1 fired at t=0), so by step 300
+                    # the 300 s atmospheric response slightly shifts the rural tile's HFX_rural
+                    # by O(0.5 W m^-2). A 2 W m^-2 tolerance allows that feedback while still
+                    # catching a wrong FRC_URB2D fallback (which would be off by >20 W m^-2).
+                    if dhfx_err > 2.0:
+                        failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
+                                        f"(max |err| = {dhfx_err:g} W m^-2)")
 
     print()
     if failures:

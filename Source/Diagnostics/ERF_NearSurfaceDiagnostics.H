@@ -20,6 +20,9 @@ struct NativeBundle
     amrex::Real mixing_ratio_vegetated;
     amrex::Real mixing_ratio_bare;
     amrex::Real vegetation_fraction;
+    amrex::Real temperature_urban = lsm_undefined;
+    amrex::Real mixing_ratio_urban = lsm_undefined;
+    amrex::Real urban_fraction = amrex::Real(0.0);
 };
 
 struct NativeAggregate
@@ -67,6 +70,14 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_vegetation_fraction_is_valid (const NativeBundle& bundle) noexcept;
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+bool native_bundle_urban_fraction_is_valid (const NativeBundle& bundle) noexcept
+{
+    return valid_noahmp_component(bundle.urban_fraction) &&
+           bundle.urban_fraction >= amrex::Real(0.0) &&
+           bundle.urban_fraction <= amrex::Real(1.0);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_is_valid (const NativeBundle& bundle) noexcept
 {
     return native_bundle_temperature_is_valid(bundle) &&
@@ -77,7 +88,14 @@ bool native_bundle_is_valid (const NativeBundle& bundle) noexcept
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_temperature_is_valid (const NativeBundle& bundle) noexcept
 {
-    return valid_noahmp_component(bundle.temperature_vegetated) &&
+    if (!native_bundle_urban_fraction_is_valid(bundle)) {
+        return false;
+    }
+    const bool urban_ok = (bundle.urban_fraction == amrex::Real(0.0)) ||
+                          (valid_noahmp_component(bundle.temperature_urban) &&
+                           bundle.temperature_urban > amrex::Real(0.0));
+    return urban_ok &&
+           valid_noahmp_component(bundle.temperature_vegetated) &&
            valid_noahmp_component(bundle.temperature_bare) &&
            bundle.temperature_vegetated > amrex::Real(0.0) &&
            bundle.temperature_bare > amrex::Real(0.0) &&
@@ -89,7 +107,14 @@ bool native_bundle_temperature_is_valid (const NativeBundle& bundle) noexcept
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_mixing_ratio_is_valid (const NativeBundle& bundle) noexcept
 {
-    return valid_noahmp_component(bundle.mixing_ratio_vegetated) &&
+    if (!native_bundle_urban_fraction_is_valid(bundle)) {
+        return false;
+    }
+    const bool urban_ok = (bundle.urban_fraction == amrex::Real(0.0)) ||
+                          (valid_noahmp_component(bundle.mixing_ratio_urban) &&
+                           bundle.mixing_ratio_urban >= amrex::Real(0.0));
+    return urban_ok &&
+           valid_noahmp_component(bundle.mixing_ratio_vegetated) &&
            valid_noahmp_component(bundle.mixing_ratio_bare) &&
            valid_noahmp_component(bundle.vegetation_fraction) &&
            bundle.mixing_ratio_vegetated >= amrex::Real(0.0) &&
@@ -110,10 +135,25 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 NativeAggregate aggregate_native_bundle (const NativeBundle& bundle) noexcept
 {
     const amrex::Real f = bundle.vegetation_fraction;
-    return {
-        f * bundle.temperature_vegetated + (amrex::Real(1.0)-f) * bundle.temperature_bare,
-        f * bundle.mixing_ratio_vegetated + (amrex::Real(1.0)-f) * bundle.mixing_ratio_bare
-    };
+    amrex::Real temp = f * bundle.temperature_vegetated +
+                       (amrex::Real(1.0)-f) * bundle.temperature_bare;
+    amrex::Real qv = f * bundle.mixing_ratio_vegetated +
+                     (amrex::Real(1.0)-f) * bundle.mixing_ratio_bare;
+
+    if (valid_noahmp_component(bundle.urban_fraction) &&
+        bundle.urban_fraction > amrex::Real(0.0) &&
+        bundle.urban_fraction <= amrex::Real(1.0)) {
+        const amrex::Real fu = bundle.urban_fraction;
+        if (valid_noahmp_component(bundle.temperature_urban) &&
+            bundle.temperature_urban > amrex::Real(0.0)) {
+            temp = (amrex::Real(1.0) - fu) * temp + fu * bundle.temperature_urban;
+        }
+        if (valid_noahmp_component(bundle.mixing_ratio_urban) &&
+            bundle.mixing_ratio_urban >= amrex::Real(0.0)) {
+            qv = (amrex::Real(1.0) - fu) * qv + fu * bundle.mixing_ratio_urban;
+        }
+    }
+    return {temp, qv};
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -168,6 +208,9 @@ struct Sources
     const amrex::MultiFab* native_mixing_ratio_vegetated = nullptr;
     const amrex::MultiFab* native_mixing_ratio_bare = nullptr;
     const amrex::MultiFab* native_vegetation_fraction = nullptr;
+    const amrex::MultiFab* native_temperature_urban = nullptr;
+    const amrex::MultiFab* native_mixing_ratio_urban = nullptr;
+    const amrex::MultiFab* native_urban_fraction = nullptr;
 
     const amrex::MultiFab* theta_surface = nullptr;
     const amrex::MultiFab* theta_star = nullptr;
