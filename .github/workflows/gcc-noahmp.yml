@@ -177,9 +177,12 @@ jobs:
           || { echo "ERF_GTestNoahMPResultPolicy.cpp was not built into erf_unit_tests"; exit 1; }
       working-directory: ${{ github.workspace }}/erf_clone/build
 
+    # Invoke each GTest binary once (single AMReX/MPI init) instead of spawning
+    # ~450 per-test ctest processes, cutting serial unit-test runtime from ~14m to <30s.
     - name: Run Serial Unit Tests
       run: |
-        ctest -L unit --output-on-failure --no-tests=error
+        Tests/Unit/erf_unit_tests --gtest_brief=1
+        ( cd Tests/Unit/Shoc && ./erf_shoc_unit_tests --gtest_brief=1 )
       working-directory: ${{ github.workspace }}/erf_clone/build
 
     - name: Run Parallel Unit Tests

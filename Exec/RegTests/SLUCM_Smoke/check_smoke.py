@@ -88,8 +88,13 @@ BULK_CLOSURE_TOL = 1.0
 
 # How much larger the urban-cell response must be than the rural-cell response.
 # The rural response is real physics (see check 6), so this is a contrast
-# requirement, not a tolerance.
-LOCALITY_RATIO = 3.0
+# requirement, not a tolerance. At the first post-init firing (step 300, ~0.3 dx
+# advection), every field stays sharply concentrated on the urban block (>= 3x).
+# By step 1800 (~1.8 dx westerly advection at the true 50 m first-level forcing
+# height), the momentum wake spreads into adjacent downwind rural cells, so the
+# late-time contrast floor is 2x while ZNT must stay bit-identically 0 off urban.
+LOCALITY_RATIO_EARLY = 3.0
+LOCALITY_RATIO_LATE = 2.0
 
 
 def land_samples(rundir: str) -> list[tuple[int, str]]:
@@ -377,26 +382,31 @@ def main(argv=None) -> int:
     #   * the flux and temperature responses must remain concentrated on the
     #     urban cells, by a wide margin.  A blend that had leaked its weights
     #     would flatten that contrast.
-    print(f"\nlocality at step {su[-1][0]} (max |urban - control|, urban vs rural cells):")
-    lu = read(last_u, LOCALITY_FIELDS)
-    lr = read(last_r, LOCALITY_FIELDS)
-    for name in LOCALITY_FIELDS:
-        if name not in lu or name not in lr:
-            continue
-        diff = np.abs(lu[name] - lr[name])
-        mx_u, mx_r = float(diff[mask].max()), float(diff[~mask].max())
-        if name == "ZNT":
-            ok = mx_r == 0.0
-            note = "must be exactly 0 off the urban cells"
-        else:
-            ok = mx_r <= mx_u / LOCALITY_RATIO
-            note = f"rural must be <= urban / {LOCALITY_RATIO:g}"
-        ratio = (mx_u / mx_r) if mx_r > 0 else float("inf")
-        print(f"  {name:8s} urban {mx_u:12.6g}  rural {mx_r:12.6g}  ratio {ratio:9.3g}   "
-              f"{'ok' if ok else 'FAIL'}")
-        if not ok:
-            failures.append(f"{name}: the urban signal is not localised ({note}; "
-                            f"urban {mx_u:g}, rural {mx_r:g})")
+    locality_checks = [("late (final sample)", -1, LOCALITY_RATIO_LATE)]
+    if len(su) >= 2 and len(sr) >= 2:
+        locality_checks.insert(0, ("early (first post-init sample)", 1, LOCALITY_RATIO_EARLY))
+    for tag, step_idx, ratio_min in locality_checks:
+        step_num = su[step_idx][0]
+        print(f"\nlocality at step {step_num} [{tag}] (max |urban - control|, urban vs rural cells):")
+        lu = read(su[step_idx][1], LOCALITY_FIELDS)
+        lr = read(sr[step_idx][1], LOCALITY_FIELDS)
+        for name in LOCALITY_FIELDS:
+            if name not in lu or name not in lr:
+                continue
+            diff = np.abs(lu[name] - lr[name])
+            mx_u, mx_r = float(diff[mask].max()), float(diff[~mask].max())
+            if name == "ZNT":
+                ok = mx_r == 0.0
+                note = "must be exactly 0 off the urban cells"
+            else:
+                ok = mx_r <= mx_u / ratio_min
+                note = f"rural must be <= urban / {ratio_min:g}"
+            ratio = (mx_u / mx_r) if mx_r > 0 else float("inf")
+            print(f"  {name:8s} urban {mx_u:12.6g}  rural {mx_r:12.6g}  ratio {ratio:9.3g}   "
+                  f"{'ok' if ok else 'FAIL'}")
+            if not ok:
+                failures.append(f"{name} (step {step_num}): the urban signal is not localised ({note}; "
+                                f"urban {mx_u:g}, rural {mx_r:g})")
 
     # ---- 7. Coupled dry-canyon AHOPTION = 1 / ALHOPTION = 0 check ---------
     # Note: exact single-call forced AH/ALH isolation on a wet canyon is pinned

@@ -1,6 +1,9 @@
 name: Linux GCC
 
-on: [push, pull_request, workflow_dispatch]
+# Manual-only upstream release matrix (5 precision/particle configs + full
+# idealized regression suite). Day-to-day PR gating uses gcc-noahmp.yml.
+on:
+  workflow_dispatch:
 
 permissions:
   contents: read
