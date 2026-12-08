@@ -96,6 +96,11 @@ BULK_CLOSURE_TOL = 1.0
 LOCALITY_RATIO_EARLY = 3.0
 LOCALITY_RATIO_LATE = 2.0
 
+# Expected land output step sequence for inputs_slucm (max_step=1800, plot_int_1=300).
+EXPECTED_STEPS = [0, 300, 600, 900, 1200, 1500, 1800]
+EARLY_STEP = 300
+LATE_STEP = 1800
+
 
 def land_samples(rundir: str) -> list[tuple[int, str]]:
     """Return [(step, path)] for every lnd<step>/Level_0.nc, ordered by step."""
@@ -157,8 +162,14 @@ def main(argv=None) -> int:
         return 1
     if [s for s, _ in su] != [s for s, _ in sr]:
         failures.append("the two runs wrote land output at different steps")
-    if len(su) < 3:
-        failures.append(f"only {len(su)} land sample(s); the run stopped early")
+    if [s for s, _ in su] != EXPECTED_STEPS:
+        failures.append(f"urban run wrote land output at steps {[s for s, _ in su]}, "
+                        f"expected {EXPECTED_STEPS}")
+    if [s for s, _ in sr] != EXPECTED_STEPS:
+        failures.append(f"control run wrote land output at steps {[s for s, _ in sr]}, "
+                        f"expected {EXPECTED_STEPS}")
+    su_by_step = dict(su)
+    sr_by_step = dict(sr)
 
     # ---- 1. finiteness -----------------------------------------------------
     for tag, samples in (("urban", su), ("control", sr)):
@@ -382,14 +393,16 @@ def main(argv=None) -> int:
     #   * the flux and temperature responses must remain concentrated on the
     #     urban cells, by a wide margin.  A blend that had leaked its weights
     #     would flatten that contrast.
-    locality_checks = [("late (final sample)", -1, LOCALITY_RATIO_LATE)]
-    if len(su) >= 2 and len(sr) >= 2:
-        locality_checks.insert(0, ("early (first post-init sample)", 1, LOCALITY_RATIO_EARLY))
-    for tag, step_idx, ratio_min in locality_checks:
-        step_num = su[step_idx][0]
+    for tag, step_num, ratio_min in (
+        ("early (first post-init sample)", EARLY_STEP, LOCALITY_RATIO_EARLY),
+        ("late (final sample)", LATE_STEP, LOCALITY_RATIO_LATE),
+    ):
+        if step_num not in su_by_step or step_num not in sr_by_step:
+            failures.append(f"locality check ({tag}): required step {step_num} missing from land output")
+            continue
         print(f"\nlocality at step {step_num} [{tag}] (max |urban - control|, urban vs rural cells):")
-        lu = read(su[step_idx][1], LOCALITY_FIELDS)
-        lr = read(sr[step_idx][1], LOCALITY_FIELDS)
+        lu = read(su_by_step[step_num], LOCALITY_FIELDS)
+        lr = read(sr_by_step[step_num], LOCALITY_FIELDS)
         for name in LOCALITY_FIELDS:
             if name not in lu or name not in lr:
                 continue
@@ -429,39 +442,41 @@ def main(argv=None) -> int:
                         if not np.all(np.isfinite(arr)):
                             bad = int((~np.isfinite(arr)).sum())
                             failures.append(f"urban_ah step {step}: {name} has {bad} non-finite values")
-                su_by_step = dict(su)
                 sah_by_step = dict(sah)
-                ah_step = su[1][0]
-                du1 = read(su_by_step[ah_step])
-                dah1 = read(sah_by_step[ah_step])
-                dsh = dah1["SH_URB2D"][mask] - du1["SH_URB2D"][mask]
-                dlh = dah1["LH_URB2D"][mask] - du1["LH_URB2D"][mask]
-                dhfx = dah1["HFX"][mask] - du1["HFX"][mask]
-                expected_dhfx = frc_in[mask] * dsh
-                if not (np.all(np.isfinite(dsh)) and np.all(np.isfinite(dlh)) and
-                        np.all(np.isfinite(dhfx)) and np.all(np.isfinite(expected_dhfx))):
-                    failures.append("non-finite values in AHOPTION=1 / ALHOPTION=0 comparison")
+                ah_step = EARLY_STEP
+                if ah_step not in su_by_step or ah_step not in sah_by_step:
+                    failures.append(f"AHOPTION=1 check: required step {ah_step} missing from land output")
                 else:
-                    dhfx_err = float(np.abs(dhfx - expected_dhfx).max())
-                    dlh_max = float(np.abs(dlh).max())
-                    dsh_min = float(dsh.min())
-                    print(f"\nCoupled dry-canyon AHOPTION=1 / ALHOPTION=0 check at step {ah_step}:")
-                    print(f"  dSH_URB min                   {dsh_min:12.4f} W m^-2")
-                    print(f"  |dLH_URB| max                 {dlh_max:12.6f} W m^-2")
-                    print(f"  |dHFX - FRC*dSH_URB| max      {dhfx_err:12.6f} W m^-2")
-                    if dsh_min <= 10.0:
-                        failures.append(f"AHOPTION=1 did not add anthropogenic sensible heat "
-                                        f"(min dSH_URB = {dsh_min:g} W m^-2)")
-                    if dlh_max > 1.0e-3:
-                        failures.append(f"AHOPTION=1 leaked into LH_URB despite ALHOPTION=0 "
-                                        f"(max |dLH_URB| = {dlh_max:g} W m^-2)")
-                    # Step 300 is the second Noah-MP firing (step 1 fired at t=0), so by step 300
-                    # the 300 s atmospheric response slightly shifts the rural tile's HFX_rural
-                    # by O(0.5 W m^-2). A 2 W m^-2 tolerance allows that feedback while still
-                    # catching a wrong FRC_URB2D fallback (which would be off by >20 W m^-2).
-                    if dhfx_err > 2.0:
-                        failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
-                                        f"(max |err| = {dhfx_err:g} W m^-2)")
+                    du1 = read(su_by_step[ah_step])
+                    dah1 = read(sah_by_step[ah_step])
+                    dsh = dah1["SH_URB2D"][mask] - du1["SH_URB2D"][mask]
+                    dlh = dah1["LH_URB2D"][mask] - du1["LH_URB2D"][mask]
+                    dhfx = dah1["HFX"][mask] - du1["HFX"][mask]
+                    expected_dhfx = frc_in[mask] * dsh
+                    if not (np.all(np.isfinite(dsh)) and np.all(np.isfinite(dlh)) and
+                            np.all(np.isfinite(dhfx)) and np.all(np.isfinite(expected_dhfx))):
+                        failures.append("non-finite values in AHOPTION=1 / ALHOPTION=0 comparison")
+                    else:
+                        dhfx_err = float(np.abs(dhfx - expected_dhfx).max())
+                        dlh_max = float(np.abs(dlh).max())
+                        dsh_min = float(dsh.min())
+                        print(f"\nCoupled dry-canyon AHOPTION=1 / ALHOPTION=0 check at step {ah_step}:")
+                        print(f"  dSH_URB min                   {dsh_min:12.4f} W m^-2")
+                        print(f"  |dLH_URB| max                 {dlh_max:12.6f} W m^-2")
+                        print(f"  |dHFX - FRC*dSH_URB| max      {dhfx_err:12.6f} W m^-2")
+                        if dsh_min <= 10.0:
+                            failures.append(f"AHOPTION=1 did not add anthropogenic sensible heat "
+                                            f"(min dSH_URB = {dsh_min:g} W m^-2)")
+                        if dlh_max > 1.0e-3:
+                            failures.append(f"AHOPTION=1 leaked into LH_URB despite ALHOPTION=0 "
+                                            f"(max |dLH_URB| = {dlh_max:g} W m^-2)")
+                        # Step 300 is the second Noah-MP firing (step 1 fired at t=0), so by step 300
+                        # the 300 s atmospheric response slightly shifts the rural tile's HFX_rural
+                        # by O(0.5 W m^-2). A 2 W m^-2 tolerance allows that feedback while still
+                        # catching a wrong FRC_URB2D fallback (which would be off by >20 W m^-2).
+                        if dhfx_err > 2.0:
+                            failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
+                                            f"(max |err| = {dhfx_err:g} W m^-2)")
 
     print()
     if failures:
