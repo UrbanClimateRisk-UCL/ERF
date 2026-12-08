@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "ERF_ReadFromERFBdy.H"
+#include "ERF_WriteERFBdy.H"
 
 namespace
 {
@@ -95,4 +96,47 @@ TEST(ReadERFBdy, KeepsPersistentBoundaryDataDeviceAccessible)
     EXPECT_EQ(observed_host[1], amrex::Real(2.0));
     EXPECT_EQ(observed_host[2], amrex::Real(3.0));
     EXPECT_EQ(observed_host[3], amrex::Real(4.0));
+}
+
+// Motivation: InitERFBdyFile must write the physical-velocity marker and
+// read_times_from_erfbdy must distinguish marked caches from unmarked legacy
+// caches so WRFInput never silently ingests map-factor-scaled (U/m, V/m) data
+// while legacy Metgrid caches (already physical) remain readable.
+TEST(ReadERFBdy, ValidatesPhysicalVelocityHeaderMarker)
+{
+    ScopedTestDirectory marked_dir(
+        std::filesystem::current_path() / "erf-erfbdy-marked-header-test");
+    const amrex::Vector<double> times{1000.0, 4600.0};
+    const amrex::Box dom(amrex::IntVect(0, 0, 0), amrex::IntVect(3, 3, 2));
+    InitERFBdyFile(marked_dir.path().string(), 2, times, dom, 8, 5);
+
+    EXPECT_TRUE(erfbdy_header_has_physical_velocity_marker(marked_dir.path().string()));
+
+    int ntimes = 0, nvars = 0, real_width = 0;
+    amrex::Vector<double> read_times;
+    double t_start = 0.0, t_final = 0.0;
+    const double dt = read_times_from_erfbdy(
+        marked_dir.path().string(), ntimes, nvars, real_width,
+        read_times, t_start, t_final, /*require_physical_velocity_marker=*/true);
+    EXPECT_EQ(ntimes, 2);
+    EXPECT_EQ(nvars, 8);
+    EXPECT_EQ(real_width, 5);
+    EXPECT_DOUBLE_EQ(dt, 3600.0);
+    EXPECT_DOUBLE_EQ(t_start, 1000.0);
+    EXPECT_DOUBLE_EQ(t_final, 4600.0);
+
+    ScopedTestDirectory legacy_dir(
+        std::filesystem::current_path() / "erf-erfbdy-legacy-header-test");
+    {
+        std::ofstream hdr(legacy_dir.path() / "Header", std::ofstream::out | std::ofstream::trunc);
+        hdr << "ERFBdy file for ERF\n"
+            << "2\n8\n5\n"
+            << "1000 4600\n"
+            << "0 0 0\n3 3 2\n";
+    }
+    EXPECT_FALSE(erfbdy_header_has_physical_velocity_marker(legacy_dir.path().string()));
+    const double dt_legacy = read_times_from_erfbdy(
+        legacy_dir.path().string(), ntimes, nvars, real_width,
+        read_times, t_start, t_final, /*require_physical_velocity_marker=*/false);
+    EXPECT_DOUBLE_EQ(dt_legacy, 3600.0);
 }

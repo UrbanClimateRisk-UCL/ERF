@@ -30,6 +30,27 @@ erfbdy_time_bracket(double simulation_start_time,
     return {first, second};
 }
 
+bool
+erfbdy_header_has_physical_velocity_marker(const std::string& bdy_file_name)
+{
+    std::string HeaderFileName = bdy_file_name + "/Header";
+    std::ifstream HeaderFile(HeaderFileName.c_str(), std::ifstream::in);
+    if (!HeaderFile.good()) {
+        return false;
+    }
+
+    std::string line;
+    while (std::getline(HeaderFile, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+            line.pop_back();
+        }
+        if (line == "velocity_convention: physical") {
+            return true;
+        }
+    }
+    return false;
+}
+
 double
 read_times_from_erfbdy(const std::string& bdy_file_name,
                        int& ntimes,
@@ -37,7 +58,8 @@ read_times_from_erfbdy(const std::string& bdy_file_name,
                        int& real_width,
                        Vector<double>& bdy_times,
                        double& start_bdy_time,
-                       double& final_bdy_time)
+                       double& final_bdy_time,
+                       bool require_physical_velocity_marker)
 {
     std::string HeaderFileName = bdy_file_name + "/Header";
 
@@ -70,7 +92,26 @@ read_times_from_erfbdy(const std::string& bdy_file_name,
     HeaderFile >> sml[0] >> sml[1] >> sml[2];
     HeaderFile >> big[0] >> big[1] >> big[2];
 
+    // Scan optional trailing metadata lines for the velocity-convention marker.
+    bool has_physical_velocity_marker = false;
+    while (std::getline(HeaderFile, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+            line.pop_back();
+        }
+        if (line == "velocity_convention: physical") {
+            has_physical_velocity_marker = true;
+            break;
+        }
+    }
+
     HeaderFile.close();
+
+    if (require_physical_velocity_marker && !has_physical_velocity_marker) {
+        amrex::Abort("erfbdy cache '" + bdy_file_name +
+                     "' lacks 'velocity_convention: physical' in Header and may contain "
+                     "legacy map-factor-scaled WRF boundary velocities (U/m, V/m). "
+                     "Please remove or regenerate the erfbdy directory from wrfbdy.");
+    }
 
     // Ensure the file holds at least two times.
     AMREX_ALWAYS_ASSERT(ntimes >= 2);

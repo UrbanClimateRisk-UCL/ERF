@@ -1043,37 +1043,8 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
         have_read_nc_init_file[lev][idx] = 1;
     } // idx
 
-    // Convert the velocities using the map factors
-    for ( MFIter mfi(lev_new[Vars::xvel], TilingIfNotGPU()); mfi.isValid(); ++mfi )
-    {
-        Box bx = mfi.tilebox();
-        const Array4<      Real>& dst_arr = lev_new[Vars::xvel].array(mfi);
-        const Array4<const Real>& src_arr = mapfac[lev][MapFacType::u_x]->const_array(mfi);
-        ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
-        {
-            dst_arr(i,j,k) /= src_arr(i,j,0);
-        });
-    }
-    for ( MFIter mfi(lev_new[Vars::yvel], TilingIfNotGPU()); mfi.isValid(); ++mfi )
-    {
-        Box bx = mfi.tilebox();
-        const Array4<      Real>& dst_arr = lev_new[Vars::yvel].array(mfi);
-        const Array4<const Real>& src_arr = mapfac[lev][MapFacType::v_x]->const_array(mfi);
-        ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
-        {
-            dst_arr(i,j,k) /= src_arr(i,j,0);
-        });
-    }
-    for ( MFIter mfi(lev_new[Vars::zvel], TilingIfNotGPU()); mfi.isValid(); ++mfi )
-    {
-        Box bx = mfi.tilebox();
-        const Array4<      Real>& dst_arr = lev_new[Vars::zvel].array(mfi);
-        const Array4<const Real>& src_arr = mapfac[lev][MapFacType::m_x]->const_array(mfi);
-        ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
-        {
-            dst_arr(i,j,k) /= src_arr(i,j,0);
-        });
-    }
+    // WRF U/V/W in wrfinput are already physical velocities; ERF's advection
+    // and continuity operators apply map factors directly, so do not divide here.
 
     // **************************************************************************
     // Compute min and max of terrain
@@ -1185,7 +1156,8 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
             Vector<double> bdy_times;
             bdy_time_interval = read_times_from_erfbdy(erfbdy_file,
                                                        ntimes_erfbdy, nvars_erfbdy, real_width,
-                                                       bdy_times, start_bdy_time, final_bdy_time);
+                                                       bdy_times, start_bdy_time, final_bdy_time,
+                                                       /*require_physical_velocity_marker=*/true);
 
             Print() << "erfbdy file contains " << ntimes_erfbdy << " time slices" << std::endl;
             Print() << "start_bdy_time = " << start_bdy_time << std::endl;
@@ -1250,7 +1222,8 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
                                              bdy_data_xlo, bdy_data_xhi, bdy_data_ylo, bdy_data_yhi,
                                              wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd[lev],
                                              lev_new[Vars::xvel], lev_new[Vars::yvel], lev_new[Vars::cons],
-                                             r_hse, area_vec, geom[lev], use_moist, solverChoice.rebalance_wrf_input, domain_bcs_type,
+                                             r_hse, *mapfac[lev][MapFacType::u_y], *mapfac[lev][MapFacType::v_x],
+                                             area_vec, geom[lev], use_moist, solverChoice.rebalance_wrf_input, domain_bcs_type,
                                              real_width, bdy_time_interval, is_anelastic);
 
                 // Write this time to erfbdy.
@@ -1271,7 +1244,8 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
                                                  bdy_data_xlo, bdy_data_xhi, bdy_data_ylo, bdy_data_yhi,
                                                  wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd[lev],
                                                  lev_new[Vars::xvel], lev_new[Vars::yvel], lev_new[Vars::cons],
-                                                 r_hse, area_vec, geom[lev], use_moist, solverChoice.rebalance_wrf_input, domain_bcs_type,
+                                                 r_hse, *mapfac[lev][MapFacType::u_y], *mapfac[lev][MapFacType::v_x],
+                                                 area_vec, geom[lev], use_moist, solverChoice.rebalance_wrf_input, domain_bcs_type,
                                                  real_width, bdy_time_interval, is_anelastic);
 
                     WriteERFBdyTimeSlice(erfbdy_file, itime,
@@ -1309,7 +1283,9 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
                                                      wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW,
                                                      wrf_PHB, z_phys_nd[lev],
                                                      lev_new[Vars::xvel], lev_new[Vars::yvel],
-                                                     lev_new[Vars::cons], r_hse, area_vec,
+                                                     lev_new[Vars::cons], r_hse,
+                                                     *mapfac[lev][MapFacType::u_y], *mapfac[lev][MapFacType::v_x],
+                                                     area_vec,
                                                      geom[lev], use_moist,
                                                      solverChoice.rebalance_wrf_input,
                                                      domain_bcs_type, real_width,

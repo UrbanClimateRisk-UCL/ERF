@@ -1198,7 +1198,8 @@ ERF::ReadCheckpointFile ()
             Vector<double> bdy_times;
             bdy_time_interval = read_times_from_erfbdy(erfbdy_file,
                                                        ntimes_erfbdy, nvars_erfbdy, real_width,
-                                                       bdy_times, start_bdy_time, final_bdy_time);
+                                                       bdy_times, start_bdy_time, final_bdy_time,
+                                                       solverChoice.init_type == InitType::WRFInput);
 
             Print() << "Restart: erfbdy file contains " << ntimes_erfbdy << " times" << std::endl;
 

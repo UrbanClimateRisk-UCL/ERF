@@ -243,6 +243,13 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
 
    const int ncomp = plotMF[lev]->nComp();
 
+   // nc_var_par_access is documented as collective: configure every variable's
+   // independent access mode once across all ranks before the rank-local MFIter
+   // loop (where ranks may own different numbers of boxes inside subdomain).
+   for (int k(0); k < ncomp; ++k) {
+       ncf.var(plot_var_names[k]).par_access(NC_INDEPENDENT);
+   }
+
    for (MFIter mfi(*plotMF[lev]); mfi.isValid(); ++mfi)
    {
        auto bx = mfi.validbox();
@@ -268,7 +275,6 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                Gpu::streamSynchronize();
 
                auto nc_plot_var = ncf.var(plot_var_names[k]);
-               nc_plot_var.par_access(NC_COLLECTIVE);
                nc_plot_var.put(tmp.dataPtr(), {local_start_z,local_start_y,local_start_x},
                                               {local_nz, local_ny, local_nx});
            }
