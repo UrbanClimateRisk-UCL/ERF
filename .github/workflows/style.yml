@@ -2,29 +2,31 @@ name: Style
 
 on: [push, pull_request, workflow_dispatch]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.ref }}-${{ github.head_ref }}-style
   cancel-in-progress: true
 
 jobs:
-  # Feature-based routing: see .github/workflows/detect-changes.yml
-  changes:
-    uses: ./.github/workflows/detect-changes.yml
-
+  # Run unconditionally (~15 s): the style scripts inspect extensions and paths
+  # outside .github/path-filters.yml, and skipping them on routing failure would
+  # weaken required-status-check enforcement.
   tabs:
-    needs: changes
-    if: needs.changes.outputs.run-lint == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Tabs
         run: .github/workflows/style/check_tabs.sh
 
   trailing_whitespaces:
-    needs: changes
-    if: needs.changes.outputs.run-lint == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Trailing Whitespaces
         run: .github/workflows/style/check_trailing_whitespaces.sh

@@ -2,6 +2,10 @@ name: Linux GCC
 
 on: [push, pull_request, workflow_dispatch]
 
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: ${{ github.ref }}-${{ github.head_ref }}-linux-gcc
   cancel-in-progress: true
@@ -35,6 +39,7 @@ jobs:
     - uses: actions/checkout@v7
       with:
         submodules: true
+        persist-credentials: false
 
     - name: Install Dependencies
       run: Submodules/AMReX/.github/workflows/dependencies/dependencies.sh
@@ -115,3 +120,29 @@ jobs:
       run: |
         ctest -L regression -VV
       working-directory: ${{runner.workspace}}/ERF/build
+
+  gcc-ci-gate:
+    name: Linux GCC CI Gate
+    runs-on: ubuntu-22.04
+    needs: [changes, library]
+    if: always()
+    steps:
+      - name: Enforce routing and Linux GCC build status
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LIBRARY_RESULT: ${{ needs.library.result }}
+          RUN_GCC: ${{ needs.changes.outputs.run-gcc }}
+        run: |
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::Change detection failed (${CHANGES_RESULT}); refusing to accept skipped downstream jobs."
+            exit 1
+          fi
+          if [ "${RUN_GCC}" = "true" ]; then
+            if [ "${LIBRARY_RESULT}" != "success" ]; then
+              echo "::error::Linux GCC build/tests did not succeed (${LIBRARY_RESULT})."
+              exit 1
+            fi
+          elif [ "${LIBRARY_RESULT}" != "skipped" ] && [ "${LIBRARY_RESULT}" != "success" ]; then
+            echo "::error::Unexpected Linux GCC job result (${LIBRARY_RESULT})."
+            exit 1
+          fi
