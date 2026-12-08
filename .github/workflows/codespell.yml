@@ -2,6 +2,9 @@ name: codespell
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.ref }}-${{ github.head_ref }}-codespell
   cancel-in-progress: true
@@ -12,6 +15,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install codespell
         run: |
