@@ -277,27 +277,36 @@ def main(argv=None) -> int:
                                 if z0_r.ndim == 3:
                                     z0_r = z0_r[0, :, :]
                         if z0_r is not None:
-                            znt_u = du["ZNT"]
-                            znt_r = read(last_r, ["ZNT"])["ZNT"]
-                            if not (np.all(np.isfinite(z0_u)) and np.all(np.isfinite(z0_r))):
-                                failures.append("non-finite values in ERF plt2d z0")
+                            # ERF refreshes SurfaceLayer::z_0 via get_lsm_z0 BEFORE the
+                            # atmospheric step, while Noah-MP advances and writes lnd<N>
+                            # AFTER the atmospheric step. At a firing step su[-1][0],
+                            # plt2d z0 therefore holds the ZNT produced by the preceding
+                            # Noah-MP firing su[-2] (the last firing before SurfaceLayer
+                            # ran on this step).
+                            if len(su) < 2 or len(sr) < 2:
+                                failures.append("need at least 2 land samples to align plt2d z0 with preceding ZNT")
                             else:
-                                err_z0_u = float(np.abs(z0_u - znt_u).max())
-                                err_z0_r = float(np.abs(z0_r - znt_r).max())
-                                dz0_urb = float(np.abs(z0_u - z0_r)[mask].max())
-                                dz0_rur = float(np.abs(z0_u - z0_r)[~mask].max())
-                                print(f"ERF plt2d z0 vs Noah-MP ZNT (roughness_type_land=lsm): "
-                                      f"urban max |err| {err_z0_u:.3g} m, control max |err| {err_z0_r:.3g} m; "
-                                      f"|z0_u - z0_r| urban {dz0_urb:.4g} m, rural {dz0_rur:.3g} m")
-                                if err_z0_u > 1.0e-5 or err_z0_r > 1.0e-5:
-                                    failures.append(f"ERF plt2d z0 does not track Noah-MP ZNT "
-                                                    f"(urban err={err_z0_u:g} m, control err={err_z0_r:g} m)")
-                                if dz0_urb <= 1.0e-4:
-                                    failures.append(f"ERF plt2d z0 did not respond to SLUCM on urban cells "
-                                                    f"(max |diff| = {dz0_urb:g} m)")
-                                if dz0_rur != 0.0:
-                                    failures.append(f"ERF plt2d z0 changed on rural cells "
-                                                    f"(max |diff| = {dz0_rur:g} m)")
+                                znt_u = read(su[-2][1], ["ZNT"])["ZNT"]
+                                znt_r = read(sr[-2][1], ["ZNT"])["ZNT"]
+                                if not (np.all(np.isfinite(z0_u)) and np.all(np.isfinite(z0_r))):
+                                    failures.append("non-finite values in ERF plt2d z0")
+                                else:
+                                    err_z0_u = float(np.abs(z0_u - znt_u).max())
+                                    err_z0_r = float(np.abs(z0_r - znt_r).max())
+                                    dz0_urb = float(np.abs(z0_u - z0_r)[mask].max())
+                                    dz0_rur = float(np.abs(z0_u - z0_r)[~mask].max())
+                                    print(f"ERF plt2d z0 (step {su[-1][0]}) vs preceding Noah-MP ZNT (step {su[-2][0]}): "
+                                          f"urban max |err| {err_z0_u:.3g} m, control max |err| {err_z0_r:.3g} m; "
+                                          f"|z0_u - z0_r| urban {dz0_urb:.4g} m, rural {dz0_rur:.3g} m")
+                                    if err_z0_u > 1.0e-5 or err_z0_r > 1.0e-5:
+                                        failures.append(f"ERF plt2d z0 does not track preceding Noah-MP ZNT "
+                                                        f"(urban err={err_z0_u:g} m, control err={err_z0_r:g} m)")
+                                    if dz0_urb <= 1.0e-4:
+                                        failures.append(f"ERF plt2d z0 did not respond to SLUCM on urban cells "
+                                                        f"(max |diff| = {dz0_urb:g} m)")
+                                    if dz0_rur != 0.0:
+                                        failures.append(f"ERF plt2d z0 changed on rural cells "
+                                                        f"(max |diff| = {dz0_rur:g} m)")
 
         # ---- 3. the SLUCM tile closes its own budget -----------------------
         rn, sh, lh, g = (du["RN_URB2D"], du["SH_URB2D"],

@@ -329,10 +329,11 @@ Requirements and configuration:
    aerodynamic roughness ``ZNT`` (which combines rural and urban tiles via
    neutral drag-coefficient blending at the forcing height).
 -  **Reference height and calendar.** ERF stages the simulation calendar
-   (``YR``, ``JULIAN``, ``DECLIN``) and the physical first-level height above
-   terrain (``ZLVL``, computed from ``z_phys_nd`` on stretched/terrain-fitted
-   meshes) into Noah-MP on every firing, so SLUCM solar geometry and canyon
-   forcing height stay consistent with the atmosphere.
+   (``YR``, ``JULIAN``, ``DECLIN``) and per-column first-layer thickness
+   (``DZ8W(i,1,j) = 2 * z_rel(i,j,klo)``, computed from ``z_phys_nd`` on
+   stretched and terrain-following meshes, with ``ZLVL`` seeded as fallback)
+   into Noah-MP on every firing, so SLUCM solar geometry and canyon forcing
+   height stay consistent with the atmosphere column by column.
 -  **Blended outputs and restart.** Sensible heat (``HFX``), kinematic moisture
    flux (``QFX``), surface stresses (``TAU_EW``/``TAU_NS``), four-band albedos,
    emissivity, radiative skin temperature (``TSK``), and 2-m diagnostics
@@ -346,7 +347,8 @@ Requirements and configuration:
    to prevent double-counting urban drag/geometry. On multi-level runs, fine
    levels must supply their own per-level WRF input file
    (``erf.nc_init_file_<lev>``) rather than interpolating coarse-level land
-   fields across levels.
+   fields across levels, and dynamic AMR regridding (``RemakeLevel``) is
+   disallowed while SLUCM is active.
 -  **End-to-end smoke test.** ``Exec/RegTests/SLUCM_Smoke`` exercises the
    coupled urban run, anthropogenic heat (``AHOPTION = 1``), and bulk-urban
    control with ``erf.most.roughness_type_land = "lsm"``.

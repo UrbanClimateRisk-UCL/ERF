@@ -256,6 +256,7 @@ public:
                    amrex::MultiFab& cons_in,
                    amrex::MultiFab& xvel_in,
                    amrex::MultiFab& yvel_in,
+                   const amrex::MultiFab* z_phys_nd,
                    const erf_noahmp::PrecipSlots& precip,
                    amrex::Vector<erf_noahmp::ClampedPrecipCell>& clamped_cells,
                    amrex::Vector<erf_noahmp::InvariantPrecipCell>& invariant_cells);

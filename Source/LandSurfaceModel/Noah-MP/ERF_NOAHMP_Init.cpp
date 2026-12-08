@@ -257,8 +257,8 @@ NOAHMP::Init (const int& lev,
             noahmpio->comm = MPI_Comm_c2f(ParallelDescriptor::Communicator());
 
             // Stage initial ZLVL from ERF's uniform vertical cell center before
-            // ReadNamelist() so Noah-MP knows ERF owns the reference height
-            // (Advance_With_State refreshes ZLVL from z_phys_nd each firing).
+            // ReadNamelist() as the scalar fallback; Advance_With_State stages
+            // exact per-column DZ8W(i,1,j) from z_phys_nd on every firing.
             noahmpio->ZLVL = static_cast<noahmp_real>(Real(0.5) * m_geom.CellSize(2));
 
             // namelist.erf holds noahmpio-specific parameters, read Fortran-side.

@@ -9,8 +9,6 @@
 #include <limits>
 
 #include <AMReX_Print.H>
-#include <AMReX_Reduce.H>
-#include <AMReX_ParallelDescriptor.H>
 
 #include <ERF_NOAHMP.H>
 #include <ERF_Constants.H>
@@ -96,6 +94,7 @@ NOAHMP::stage_forcing (const MFIter& mfi,
                        MultiFab& cons_in,
                        MultiFab& xvel_in,
                        MultiFab& yvel_in,
+                       const MultiFab* z_phys_nd,
                        const erf_noahmp::PrecipSlots& precip,
                        Vector<erf_noahmp::ClampedPrecipCell>& clamped_cells,
                        Vector<erf_noahmp::InvariantPrecipCell>& invariant_cells)
@@ -105,6 +104,9 @@ NOAHMP::stage_forcing (const MFIter& mfi,
     const Array4<const Real>& U_PHY  = xvel_in.const_array(mfi);
     const Array4<const Real>& V_PHY  = yvel_in.const_array(mfi);
     const Array4<const Real>& CONS   = cons_in.const_array(mfi);
+    const Array4<const Real>& Z_ND   = (z_phys_nd != nullptr) ? z_phys_nd->const_array(mfi)
+                                                              : Array4<const Real>{};
+    const Real dz_uniform = m_geom.CellSize(2);
 
     // Forcing pulled from the coupling data fields
     const Array4<const Real>& SWDOWN = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn]->const_array(mfi);
@@ -139,6 +141,9 @@ NOAHMP::stage_forcing (const MFIter& mfi,
         noah_input_arr(i,j,0,NoahmpInputComp::t_phy)   = getTgivenRandRTh(CONS(i,j,k,Rho_comp),CONS(i,j,k,RhoTheta_comp),qv);
         noah_input_arr(i,j,0,NoahmpInputComp::qv_curr) = qv;
         noah_input_arr(i,j,0,NoahmpInputComp::p8w)     = getPgivenRTh(CONS(i,j,k,RhoTheta_comp),qv);
+        noah_input_arr(i,j,0,NoahmpInputComp::dz8w)    = Z_ND
+            ? Real(2.0) * Compute_Zrel_AtCellCenter(i, j, k, Z_ND)
+            : dz_uniform;
         noah_input_arr(i,j,0,NoahmpInputComp::swdown)  = SWDOWN(i,j,0);
         noah_input_arr(i,j,0,NoahmpInputComp::glw)     = GLW(i,j,0);
         noah_input_arr(i,j,0,NoahmpInputComp::coszen)  = COSZEN(i,j,0);
@@ -182,6 +187,10 @@ NOAHMP::stage_forcing (const MFIter& mfi,
         NOAHMP_INPUT_2D_FIELDS(NOAHMP_STAGE_IN_2D)
 #undef NOAHMP_STAGE_IN_3D
 #undef NOAHMP_STAGE_IN_2D
+        const Real dz8w_h = noah_input_arr(i,j,0,NoahmpInputComp::dz8w);
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            std::isfinite(dz8w_h) && dz8w_h > zero_d,
+            "Noah-MP stage_forcing: per-column DZ8W must be finite and strictly positive.");
         // Guard the RAW total, then derive SR / MP_RAINNC. Clamped cells are
         // reported after the box loop (never silent).
         Real dsnow_h  = noah_input_arr(i,j,0,NoahmpInputComp::mp_snow);
@@ -445,38 +454,6 @@ NOAHMP::Advance_With_State (const int& lev,
             noah_declin = static_cast<Real>(delta);
         }
 
-        // Compute the MPI-decomposition-invariant first-level cell-center height
-        // above terrain so Noah-MP's DZ8W = 2*ZLVL and SLUCM's ZA_URB match ERF's
-        // physical forcing height (including stretched WRF vertical grids).
-        // Collective across all ranks (including land-free ranks).
-        Real z_sum = Real(0.0);
-        Long n_sfc_cells = 0;
-        if (z_phys_nd != nullptr) {
-            ReduceOps<ReduceOpSum> reduce_op;
-            ReduceData<Real> reduce_data(reduce_op);
-            using ReduceTuple = typename decltype(reduce_data)::Type;
-            for (MFIter mfi(cons_in); mfi.isValid(); ++mfi) {
-                Box bx = mfi.tilebox();
-                if (bx.smallEnd(2) != klo) { continue; }
-                bx.makeSlab(2, klo);
-                n_sfc_cells += bx.numPts();
-                const Array4<const Real>& z_arr = z_phys_nd->const_array(mfi);
-                reduce_op.eval(bx, reduce_data,
-                    [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple {
-                        return {Compute_Zrel_AtCellCenter(i, j, k, z_arr)};
-                    });
-            }
-            z_sum = amrex::get<0>(reduce_data.value(reduce_op));
-            ParallelDescriptor::ReduceRealSum(z_sum);
-            ParallelDescriptor::ReduceLongSum(n_sfc_cells);
-        }
-        const Real noah_zlvl = (n_sfc_cells > 0)
-            ? (z_sum / static_cast<Real>(n_sfc_cells))
-            : (Real(0.5) * m_geom.CellSize(2));
-        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
-            std::isfinite(noah_zlvl) && noah_zlvl > Real(0.0),
-            "Noah-MP Advance: computed reference height ZLVL must be finite and positive.");
-
         // Loop over blocks: ERF -> Noahmp, drive the land model, Noahmp -> ERF.
         int idb = 0;
         for (MFIter mfi(cons_in); mfi.isValid(); ++mfi, ++idb) {
@@ -498,9 +475,9 @@ NOAHMP::Advance_With_State (const int& lev,
                 noahmp_output_tmp[idb]->array()
             };
 
-            // (1-3) ERF forcing -> pinned input -> NoahmpIO arrays.
+            // (1-3) ERF forcing -> pinned input -> NoahmpIO arrays (including per-column DZ8W).
             stage_forcing(mfi, blk, bx, klo, lev, is_moist,
-                          cons_in, xvel_in, yvel_in,
+                          cons_in, xvel_in, yvel_in, z_phys_nd,
                           precip, clamped_cells, invariant_cells);
 
             // (4) Drive Noah-MP. Mirror the authoritative counter and the model
@@ -510,7 +487,6 @@ NOAHMP::Advance_With_State (const int& lev,
             //     these, and before the calendar was wired they were frozen at
             //     2000-01-01.
             blk.io->itimestep = m_itimestep;
-            blk.io->ZLVL      = static_cast<noahmp_real>(noah_zlvl);
             blk.io->YR        = noah_yr;
             blk.io->JULIAN    = static_cast<noahmp_real>(noah_julian);
             blk.io->DECLIN    = static_cast<noahmp_real>(noah_declin);

@@ -610,6 +610,10 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     }
 
     AMREX_ALWAYS_ASSERT(solverChoice.terrain_type != TerrainType::MovingFittedMesh);
+    if (solverChoice.lsm_type == LandSurfaceType::NOAHMP && lsm.Is_SLUCM_Active(lev)) {
+        amrex::Abort("Dynamic AMR regridding (RemakeLevel) is not supported when SLUCM "
+                     "(SF_URBAN_PHYSICS > 0) is active on this level.");
+    }
 
     BoxArray            ba_old(vars_new[lev][Vars::cons].boxArray());
     DistributionMapping dm_old(vars_new[lev][Vars::cons].DistributionMap());
