@@ -151,8 +151,10 @@ jobs:
                && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ] \
                && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
               BASE="${BEFORE}"
+            elif git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
+              BASE="$(git rev-parse --verify "HEAD~1^{commit}")"
             else
-              BASE="HEAD~1"
+              BASE="$(git rev-parse HEAD)"
             fi
 
           else
@@ -170,6 +172,13 @@ jobs:
               echo "::warning::could not find a merge base with origin/${DEFAULT_BRANCH}; falling back to a branch diff"
               BASE="origin/${DEFAULT_BRANCH}"
             fi
+          fi
+
+          # dorny/paths-filter treats a non-SHA base as a branch refspec and
+          # runs `git fetch origin <base>`, which rejects revision syntax such
+          # as `HEAD~1`. Resolve any locally available ref to its 40-char SHA.
+          if [ -n "${BASE}" ] && RESOLVED="$(git rev-parse --verify "${BASE}^{commit}" 2>/dev/null)"; then
+            BASE="${RESOLVED}"
           fi
 
           echo "base=${BASE}" >> "$GITHUB_OUTPUT"
