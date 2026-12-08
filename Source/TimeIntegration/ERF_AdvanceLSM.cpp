@@ -24,7 +24,8 @@ void ERF::advance_lsm (int lev,
             lsm.Advance(lev, cons_in, xvel_in, yvel_in,
                         SFS_hfx3_lev[lev].get(), SFS_q1fx3_lev[lev].get(),
                         precip_sources,
-                        time, dt_advance, istep[0], lsm.Get_LSM_Update_Status(0));
+                        time, dt_advance, istep[0], lsm.Get_LSM_Update_Status(0),
+                        z_phys_nd[lev].get());
         } else {
             lsm.Advance(lev, dt_advance);
         }

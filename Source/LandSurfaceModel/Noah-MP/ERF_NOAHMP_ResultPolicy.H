@@ -104,6 +104,53 @@ struct CellPolicy
     }
 };
 
+struct SlucmConfigFlags
+{
+    bool sf_urban_active = false;
+    bool immersed_buildings = false;
+    bool immersed_terrain = false;
+    bool forest_drag = false;
+    int  lev = 0;
+    bool has_per_level_land_file = true;
+    bool lev0_slucm_active = false;
+};
+
+// Validates SLUCM-incompatible option combinations. Returns nullptr if valid,
+// or a static diagnostic string describing the conflict.
+inline const char*
+slucm_config_error (const SlucmConfigFlags& cfg) noexcept
+{
+    if (cfg.sf_urban_active && cfg.immersed_buildings) {
+        return "SLUCM (SF_URBAN_PHYSICS > 0) cannot be combined with "
+               "erf.buildings_type = ImmersedForcing (double-counts urban geometry and drag).";
+    }
+    if (cfg.sf_urban_active && cfg.immersed_terrain) {
+        return "SLUCM (SF_URBAN_PHYSICS > 0) cannot be combined with "
+               "erf.terrain_type = ImmersedForcing.";
+    }
+    if (cfg.sf_urban_active && cfg.forest_drag) {
+        return "SLUCM (SF_URBAN_PHYSICS > 0) cannot be combined with "
+               "erf.forest_file / do_forest_drag on the same level.";
+    }
+    if (cfg.lev > 0 && cfg.lev0_slucm_active && !cfg.has_per_level_land_file) {
+        return "SLUCM (SF_URBAN_PHYSICS > 0) requires a per-level WRF input file "
+               "(erf.nc_init_file_<lev>) on fine levels; urban morphology cannot be "
+               "interpolated across levels via interp_from_lev0.";
+    }
+    return nullptr;
+}
+
+// Clamps a raw Noah-MP urban fraction (possibly a negative sentinel on rural/
+// missing cells or nonfinite) into a valid [0, 1] area fraction for urb_frac_lev.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real clamp_urban_fraction (amrex::Real value) noexcept
+{
+    if (!result_is_valid(value) || value <= amrex::Real(0.0)) {
+        return amrex::Real(0.0);
+    }
+    return (value >= amrex::Real(1.0)) ? amrex::Real(1.0) : value;
+}
+
 } // namespace noahmp_result_policy
 
 #endif

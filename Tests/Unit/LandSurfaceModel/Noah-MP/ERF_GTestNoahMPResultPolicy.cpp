@@ -176,3 +176,62 @@ TEST(NoahMPResultPolicy, FluxSelectionUsesHfxGate)
         true, false, true, sentinel_tau.temperature, true, sentinel_tau.mixing_ratio,
         true, sentinel_tau.tau_ew, true, sentinel_tau.tau_ns, undefined_value));
 }
+
+// Motivation: SLUCM must abort when paired with immersed-forcing buildings/terrain,
+// forest drag, or fine-level interpolation without a per-level land file, while
+// permitting valid bulk-urban and per-level SLUCM configurations.
+TEST(NoahMPResultPolicy, SlucmConfigGuardsRejectDoubleCountingAndFineInterp)
+{
+    using noahmp_result_policy::SlucmConfigFlags;
+    using noahmp_result_policy::slucm_config_error;
+
+    SlucmConfigFlags valid_bulk;
+    valid_bulk.sf_urban_active = false;
+    valid_bulk.immersed_buildings = true;
+    valid_bulk.forest_drag = true;
+    valid_bulk.lev = 1;
+    valid_bulk.has_per_level_land_file = false;
+    valid_bulk.lev0_slucm_active = false;
+    EXPECT_EQ(slucm_config_error(valid_bulk), nullptr);
+
+    SlucmConfigFlags valid_slucm;
+    valid_slucm.sf_urban_active = true;
+    valid_slucm.lev = 1;
+    valid_slucm.has_per_level_land_file = true;
+    valid_slucm.lev0_slucm_active = true;
+    EXPECT_EQ(slucm_config_error(valid_slucm), nullptr);
+
+    SlucmConfigFlags bad_buildings = valid_slucm;
+    bad_buildings.immersed_buildings = true;
+    EXPECT_NE(slucm_config_error(bad_buildings), nullptr);
+
+    SlucmConfigFlags bad_terrain = valid_slucm;
+    bad_terrain.immersed_terrain = true;
+    EXPECT_NE(slucm_config_error(bad_terrain), nullptr);
+
+    SlucmConfigFlags bad_forest = valid_slucm;
+    bad_forest.forest_drag = true;
+    EXPECT_NE(slucm_config_error(bad_forest), nullptr);
+
+    SlucmConfigFlags bad_fine_interp;
+    bad_fine_interp.sf_urban_active = false;
+    bad_fine_interp.lev = 1;
+    bad_fine_interp.has_per_level_land_file = false;
+    bad_fine_interp.lev0_slucm_active = true;
+    EXPECT_NE(slucm_config_error(bad_fine_interp), nullptr);
+}
+
+// Motivation: Noah-MP uses negative sentinels on missing/rural FRC_URB2D cells
+// before fallback; urb_frac_lev must receive clean area fractions in [0, 1].
+TEST(NoahMPResultPolicy, ClampUrbanFractionSanitizesSentinelsAndBounds)
+{
+    using noahmp_result_policy::clamp_urban_fraction;
+
+    EXPECT_EQ(clamp_urban_fraction(Real(-9999.0)), Real(0.0));
+    EXPECT_EQ(clamp_urban_fraction(Real(-1.0)), Real(0.0));
+    EXPECT_EQ(clamp_urban_fraction(undefined_value), Real(0.0));
+    EXPECT_EQ(clamp_urban_fraction(std::numeric_limits<Real>::quiet_NaN()), Real(0.0));
+    EXPECT_EQ(clamp_urban_fraction(Real(0.0)), Real(0.0));
+    EXPECT_EQ(clamp_urban_fraction(Real(0.65)), Real(0.65));
+    EXPECT_EQ(clamp_urban_fraction(Real(1.25)), Real(1.0));
+}

@@ -67,9 +67,11 @@ public:
 
     // Set thermo and grid properties
     void
-    Define (SolverChoice& /*sc*/) override
+    Define (SolverChoice& sc) override
     {
-        // Parse solver constants from sc here if needed.
+        m_has_immersed_buildings = (sc.buildings_type == BuildingsType::ImmersedForcing);
+        m_has_immersed_terrain   = (sc.terrain_type   == TerrainType::ImmersedForcing);
+        m_do_forest_drag         = sc.do_forest_drag;
     }
 
     // Initialize data structures
@@ -95,7 +97,8 @@ public:
                         const amrex::Real& elapsed_time,
                         const amrex::Real& dt,
                         const int& nstep,
-                        const bool updated_lev0) override;
+                        const bool updated_lev0,
+                        const amrex::MultiFab* z_phys_nd = nullptr) override;
 
     void
     Plot_Landfile (const int& nstep) override;
@@ -221,6 +224,12 @@ public:
     void
     Read_Lsm_Restart (const std::string& dir) override;
 
+    bool
+    Is_SLUCM_Active () const override { return m_sf_urban_physics > 0; }
+
+    bool
+    Has_Per_Level_Land_File () const override { return m_has_nc_file; }
+
     // --- Advance_With_State pipeline helpers (ERF_NOAHMP_Advance.cpp) ---------
 
     // Fine-level (lev>0) coupling data/flux fill by interpolation from level 0,
@@ -247,6 +256,7 @@ public:
                    amrex::MultiFab& cons_in,
                    amrex::MultiFab& xvel_in,
                    amrex::MultiFab& yvel_in,
+                   const amrex::MultiFab* z_phys_nd,
                    const erf_noahmp::PrecipSlots& precip,
                    amrex::Vector<erf_noahmp::ClampedPrecipCell>& clamped_cells,
                    amrex::Vector<erf_noahmp::InvariantPrecipCell>& invariant_cells);
@@ -413,5 +423,12 @@ private:
 
     // Do we have a nc init file?
     bool m_has_nc_file = false;
+
+    // Broadcast namelist SF_URBAN_PHYSICS (0=bulk urban, 1=SLUCM) and solver
+    // conflict flags captured in Define() for SLUCM double-counting guards.
+    int  m_sf_urban_physics       = 0;
+    bool m_has_immersed_buildings = false;
+    bool m_has_immersed_terrain   = false;
+    bool m_do_forest_drag         = false;
 };
 #endif

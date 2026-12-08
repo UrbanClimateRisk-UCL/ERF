@@ -1,6 +1,9 @@
 name: codespell
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [development]
+  pull_request:
 
 permissions:
   contents: read

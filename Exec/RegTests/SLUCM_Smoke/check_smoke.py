@@ -88,8 +88,18 @@ BULK_CLOSURE_TOL = 1.0
 
 # How much larger the urban-cell response must be than the rural-cell response.
 # The rural response is real physics (see check 6), so this is a contrast
-# requirement, not a tolerance.
-LOCALITY_RATIO = 3.0
+# requirement, not a tolerance. At the first post-init firing (step 300, ~0.3 dx
+# advection), every field stays sharply concentrated on the urban block (>= 3x).
+# By step 1800 (~1.8 dx westerly advection at the true 50 m first-level forcing
+# height), the momentum wake spreads into adjacent downwind rural cells, so the
+# late-time contrast floor is 2x while ZNT must stay bit-identically 0 off urban.
+LOCALITY_RATIO_EARLY = 3.0
+LOCALITY_RATIO_LATE = 2.0
+
+# Expected land output step sequence for inputs_slucm (max_step=1800, plot_int_1=300).
+EXPECTED_STEPS = [0, 300, 600, 900, 1200, 1500, 1800]
+EARLY_STEP = 300
+LATE_STEP = 1800
 
 
 def land_samples(rundir: str) -> list[tuple[int, str]]:
@@ -152,8 +162,14 @@ def main(argv=None) -> int:
         return 1
     if [s for s, _ in su] != [s for s, _ in sr]:
         failures.append("the two runs wrote land output at different steps")
-    if len(su) < 3:
-        failures.append(f"only {len(su)} land sample(s); the run stopped early")
+    if [s for s, _ in su] != EXPECTED_STEPS:
+        failures.append(f"urban run wrote land output at steps {[s for s, _ in su]}, "
+                        f"expected {EXPECTED_STEPS}")
+    if [s for s, _ in sr] != EXPECTED_STEPS:
+        failures.append(f"control run wrote land output at steps {[s for s, _ in sr]}, "
+                        f"expected {EXPECTED_STEPS}")
+    su_by_step = dict(su)
+    sr_by_step = dict(sr)
 
     # ---- 1. finiteness -----------------------------------------------------
     for tag, samples in (("urban", su), ("control", sr)):
@@ -200,9 +216,10 @@ def main(argv=None) -> int:
         print(f"TH2_URB2D urban range: [{float(th2_u.min()):.2f}, {float(th2_u.max()):.2f}] K, "
               f"Q2_URB2D range: [{float(q2_u.min()):.5f}, {float(q2_u.max()):.5f}] kg/kg")
 
-        # Verify ERF's 2-D NetCDF temperature_2m and water_vapor_mixing_ratio_2m
-        # blend the urban tile (required unless explicitly opted out via --allow-no-plt2d).
+        # Verify ERF's 2-D NetCDF temperature_2m, water_vapor_mixing_ratio_2m,
+        # urb_frac, and coupled LSM z0 (required unless opted out via --allow-no-plt2d).
         plt2d_last = os.path.join(urban_dir, f"plt2d{su[-1][0]:05d}_d01.nc")
+        plt2d_last_r = os.path.join(rural_dir, f"plt2d{sr[-1][0]:05d}_d01.nc")
         if not args.allow_no_plt2d:
             if not os.path.isfile(plt2d_last):
                 failures.append(f"expected 2-D NetCDF plotfile {plt2d_last} is missing")
@@ -246,6 +263,66 @@ def main(argv=None) -> int:
                             if not np.isfinite(dq2_err) or dq2_err > 1.0e-5:
                                 failures.append(f"ERF water_vapor_mixing_ratio_2m does not match urban-blended "
                                                 f"2 m mixing ratio (max |err| = {dq2_err:g} kg/kg)")
+
+                    if "urb_frac" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks urb_frac")
+                    else:
+                        uf_erf = np.array(pnc.variables["urb_frac"][:], dtype=np.float64)
+                        if uf_erf.ndim == 3:
+                            uf_erf = uf_erf[0, :, :]
+                        duf_err = float(np.abs(uf_erf - frc_out).max())
+                        print(f"ERF plt2d urb_frac vs Noah-MP FRC_URB2D: max |err| {duf_err:.3g}")
+                        if not np.isfinite(duf_err) or duf_err > 1.0e-6:
+                            failures.append(f"ERF plt2d urb_frac differs from Noah-MP FRC_URB2D "
+                                            f"(max |err| = {duf_err:g})")
+
+                    if "z0" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks z0")
+                    elif not os.path.isfile(plt2d_last_r):
+                        failures.append(f"expected control 2-D NetCDF plotfile {plt2d_last_r} is missing")
+                    else:
+                        z0_u = np.array(pnc.variables["z0"][:], dtype=np.float64)
+                        if z0_u.ndim == 3:
+                            z0_u = z0_u[0, :, :]
+                        with Dataset(plt2d_last_r) as pnc_r:
+                            if "z0" not in pnc_r.variables:
+                                failures.append(f"{plt2d_last_r} lacks z0")
+                                z0_r = None
+                            else:
+                                z0_r = np.array(pnc_r.variables["z0"][:], dtype=np.float64)
+                                if z0_r.ndim == 3:
+                                    z0_r = z0_r[0, :, :]
+                        if z0_r is not None:
+                            # ERF refreshes SurfaceLayer::z_0 via get_lsm_z0 BEFORE the
+                            # atmospheric step, while Noah-MP advances and writes lnd<N>
+                            # AFTER the atmospheric step. At a firing step su[-1][0],
+                            # plt2d z0 therefore holds the ZNT produced by the preceding
+                            # Noah-MP firing su[-2] (the last firing before SurfaceLayer
+                            # ran on this step).
+                            if len(su) < 2 or len(sr) < 2:
+                                failures.append("need at least 2 land samples to align plt2d z0 with preceding ZNT")
+                            else:
+                                znt_u = read(su[-2][1], ["ZNT"])["ZNT"]
+                                znt_r = read(sr[-2][1], ["ZNT"])["ZNT"]
+                                if not (np.all(np.isfinite(z0_u)) and np.all(np.isfinite(z0_r))):
+                                    failures.append("non-finite values in ERF plt2d z0")
+                                else:
+                                    err_z0_u = float(np.abs(z0_u - znt_u).max())
+                                    err_z0_r = float(np.abs(z0_r - znt_r).max())
+                                    dz0_urb = float(np.abs(z0_u - z0_r)[mask].max())
+                                    dz0_rur = float(np.abs(z0_u - z0_r)[~mask].max())
+                                    print(f"ERF plt2d z0 (step {su[-1][0]}) vs preceding Noah-MP ZNT (step {su[-2][0]}): "
+                                          f"urban max |err| {err_z0_u:.3g} m, control max |err| {err_z0_r:.3g} m; "
+                                          f"|z0_u - z0_r| urban {dz0_urb:.4g} m, rural {dz0_rur:.3g} m")
+                                    if err_z0_u > 1.0e-5 or err_z0_r > 1.0e-5:
+                                        failures.append(f"ERF plt2d z0 does not track preceding Noah-MP ZNT "
+                                                        f"(urban err={err_z0_u:g} m, control err={err_z0_r:g} m)")
+                                    if dz0_urb <= 1.0e-4:
+                                        failures.append(f"ERF plt2d z0 did not respond to SLUCM on urban cells "
+                                                        f"(max |diff| = {dz0_urb:g} m)")
+                                    if dz0_rur != 0.0:
+                                        failures.append(f"ERF plt2d z0 changed on rural cells "
+                                                        f"(max |diff| = {dz0_rur:g} m)")
 
         # ---- 3. the SLUCM tile closes its own budget -----------------------
         rn, sh, lh, g = (du["RN_URB2D"], du["SH_URB2D"],
@@ -316,26 +393,33 @@ def main(argv=None) -> int:
     #   * the flux and temperature responses must remain concentrated on the
     #     urban cells, by a wide margin.  A blend that had leaked its weights
     #     would flatten that contrast.
-    print(f"\nlocality at step {su[-1][0]} (max |urban - control|, urban vs rural cells):")
-    lu = read(last_u, LOCALITY_FIELDS)
-    lr = read(last_r, LOCALITY_FIELDS)
-    for name in LOCALITY_FIELDS:
-        if name not in lu or name not in lr:
+    for tag, step_num, ratio_min in (
+        ("early (first post-init sample)", EARLY_STEP, LOCALITY_RATIO_EARLY),
+        ("late (final sample)", LATE_STEP, LOCALITY_RATIO_LATE),
+    ):
+        if step_num not in su_by_step or step_num not in sr_by_step:
+            failures.append(f"locality check ({tag}): required step {step_num} missing from land output")
             continue
-        diff = np.abs(lu[name] - lr[name])
-        mx_u, mx_r = float(diff[mask].max()), float(diff[~mask].max())
-        if name == "ZNT":
-            ok = mx_r == 0.0
-            note = "must be exactly 0 off the urban cells"
-        else:
-            ok = mx_r <= mx_u / LOCALITY_RATIO
-            note = f"rural must be <= urban / {LOCALITY_RATIO:g}"
-        ratio = (mx_u / mx_r) if mx_r > 0 else float("inf")
-        print(f"  {name:8s} urban {mx_u:12.6g}  rural {mx_r:12.6g}  ratio {ratio:9.3g}   "
-              f"{'ok' if ok else 'FAIL'}")
-        if not ok:
-            failures.append(f"{name}: the urban signal is not localised ({note}; "
-                            f"urban {mx_u:g}, rural {mx_r:g})")
+        print(f"\nlocality at step {step_num} [{tag}] (max |urban - control|, urban vs rural cells):")
+        lu = read(su_by_step[step_num], LOCALITY_FIELDS)
+        lr = read(sr_by_step[step_num], LOCALITY_FIELDS)
+        for name in LOCALITY_FIELDS:
+            if name not in lu or name not in lr:
+                continue
+            diff = np.abs(lu[name] - lr[name])
+            mx_u, mx_r = float(diff[mask].max()), float(diff[~mask].max())
+            if name == "ZNT":
+                ok = mx_r == 0.0
+                note = "must be exactly 0 off the urban cells"
+            else:
+                ok = mx_r <= mx_u / ratio_min
+                note = f"rural must be <= urban / {ratio_min:g}"
+            ratio = (mx_u / mx_r) if mx_r > 0 else float("inf")
+            print(f"  {name:8s} urban {mx_u:12.6g}  rural {mx_r:12.6g}  ratio {ratio:9.3g}   "
+                  f"{'ok' if ok else 'FAIL'}")
+            if not ok:
+                failures.append(f"{name} (step {step_num}): the urban signal is not localised ({note}; "
+                                f"urban {mx_u:g}, rural {mx_r:g})")
 
     # ---- 7. Coupled dry-canyon AHOPTION = 1 / ALHOPTION = 0 check ---------
     # Note: exact single-call forced AH/ALH isolation on a wet canyon is pinned
@@ -358,39 +442,41 @@ def main(argv=None) -> int:
                         if not np.all(np.isfinite(arr)):
                             bad = int((~np.isfinite(arr)).sum())
                             failures.append(f"urban_ah step {step}: {name} has {bad} non-finite values")
-                su_by_step = dict(su)
                 sah_by_step = dict(sah)
-                ah_step = su[1][0]
-                du1 = read(su_by_step[ah_step])
-                dah1 = read(sah_by_step[ah_step])
-                dsh = dah1["SH_URB2D"][mask] - du1["SH_URB2D"][mask]
-                dlh = dah1["LH_URB2D"][mask] - du1["LH_URB2D"][mask]
-                dhfx = dah1["HFX"][mask] - du1["HFX"][mask]
-                expected_dhfx = frc_in[mask] * dsh
-                if not (np.all(np.isfinite(dsh)) and np.all(np.isfinite(dlh)) and
-                        np.all(np.isfinite(dhfx)) and np.all(np.isfinite(expected_dhfx))):
-                    failures.append("non-finite values in AHOPTION=1 / ALHOPTION=0 comparison")
+                ah_step = EARLY_STEP
+                if ah_step not in su_by_step or ah_step not in sah_by_step:
+                    failures.append(f"AHOPTION=1 check: required step {ah_step} missing from land output")
                 else:
-                    dhfx_err = float(np.abs(dhfx - expected_dhfx).max())
-                    dlh_max = float(np.abs(dlh).max())
-                    dsh_min = float(dsh.min())
-                    print(f"\nCoupled dry-canyon AHOPTION=1 / ALHOPTION=0 check at step {ah_step}:")
-                    print(f"  dSH_URB min                   {dsh_min:12.4f} W m^-2")
-                    print(f"  |dLH_URB| max                 {dlh_max:12.6f} W m^-2")
-                    print(f"  |dHFX - FRC*dSH_URB| max      {dhfx_err:12.6f} W m^-2")
-                    if dsh_min <= 10.0:
-                        failures.append(f"AHOPTION=1 did not add anthropogenic sensible heat "
-                                        f"(min dSH_URB = {dsh_min:g} W m^-2)")
-                    if dlh_max > 1.0e-3:
-                        failures.append(f"AHOPTION=1 leaked into LH_URB despite ALHOPTION=0 "
-                                        f"(max |dLH_URB| = {dlh_max:g} W m^-2)")
-                    # Step 300 is the second Noah-MP firing (step 1 fired at t=0), so by step 300
-                    # the 300 s atmospheric response slightly shifts the rural tile's HFX_rural
-                    # by O(0.5 W m^-2). A 2 W m^-2 tolerance allows that feedback while still
-                    # catching a wrong FRC_URB2D fallback (which would be off by >20 W m^-2).
-                    if dhfx_err > 2.0:
-                        failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
-                                        f"(max |err| = {dhfx_err:g} W m^-2)")
+                    du1 = read(su_by_step[ah_step])
+                    dah1 = read(sah_by_step[ah_step])
+                    dsh = dah1["SH_URB2D"][mask] - du1["SH_URB2D"][mask]
+                    dlh = dah1["LH_URB2D"][mask] - du1["LH_URB2D"][mask]
+                    dhfx = dah1["HFX"][mask] - du1["HFX"][mask]
+                    expected_dhfx = frc_in[mask] * dsh
+                    if not (np.all(np.isfinite(dsh)) and np.all(np.isfinite(dlh)) and
+                            np.all(np.isfinite(dhfx)) and np.all(np.isfinite(expected_dhfx))):
+                        failures.append("non-finite values in AHOPTION=1 / ALHOPTION=0 comparison")
+                    else:
+                        dhfx_err = float(np.abs(dhfx - expected_dhfx).max())
+                        dlh_max = float(np.abs(dlh).max())
+                        dsh_min = float(dsh.min())
+                        print(f"\nCoupled dry-canyon AHOPTION=1 / ALHOPTION=0 check at step {ah_step}:")
+                        print(f"  dSH_URB min                   {dsh_min:12.4f} W m^-2")
+                        print(f"  |dLH_URB| max                 {dlh_max:12.6f} W m^-2")
+                        print(f"  |dHFX - FRC*dSH_URB| max      {dhfx_err:12.6f} W m^-2")
+                        if dsh_min <= 10.0:
+                            failures.append(f"AHOPTION=1 did not add anthropogenic sensible heat "
+                                            f"(min dSH_URB = {dsh_min:g} W m^-2)")
+                        if dlh_max > 1.0e-3:
+                            failures.append(f"AHOPTION=1 leaked into LH_URB despite ALHOPTION=0 "
+                                            f"(max |dLH_URB| = {dlh_max:g} W m^-2)")
+                        # Step 300 is the second Noah-MP firing (step 1 fired at t=0), so by step 300
+                        # the 300 s atmospheric response slightly shifts the rural tile's HFX_rural
+                        # by O(0.5 W m^-2). A 2 W m^-2 tolerance allows that feedback while still
+                        # catching a wrong FRC_URB2D fallback (which would be off by >20 W m^-2).
+                        if dhfx_err > 2.0:
+                            failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
+                                            f"(max |err| = {dhfx_err:g} W m^-2)")
 
     print()
     if failures:

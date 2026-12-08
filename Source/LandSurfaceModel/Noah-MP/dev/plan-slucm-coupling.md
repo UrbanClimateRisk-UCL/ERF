@@ -1,6 +1,9 @@
 # Plan: couple the Single-Layer Urban Canopy Model (SLUCM) into ERF
 
-> Status: proposal, not yet implemented · Owns: the design and phasing for adding
+> Status: implemented (Phases 0–5 live: SLUCM urban tile, blended fluxes/stress/
+> radiation/ZNT, QFX & 2-m urban blending, urban restart I/O with QC preservation,
+> ABI member-count/layout guard, ZLVL staging, conflict guards, and `SLUCM_Smoke` CI)
+> · Owns: the design and phasing for adding
 > a WRF-style single-layer urban canopy model as an **urban tile** alongside the
 > Noah-MP rural tile · Companions: [`spec-noahmp-api.md`](spec-noahmp-api.md)
 > (the `NOAHMP` class and coupling fields), [`spec-noahmp-gpu.md`](spec-noahmp-gpu.md)

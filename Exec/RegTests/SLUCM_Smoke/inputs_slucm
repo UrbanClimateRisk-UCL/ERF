@@ -73,8 +73,9 @@ erf.use_gravity = true
 
 erf.terrain_type = StaticFittedMesh
 
-erf.land_surface_model = "NOAHMP"
-erf.coupling_type      = "OneWay"
+erf.land_surface_model      = "NOAHMP"
+erf.coupling_type           = "OneWay"
+erf.most.roughness_type_land = "lsm"
 
 # init_type = WRFInput rejects moisture_type = None.
 erf.moisture_model = "Kessler"
