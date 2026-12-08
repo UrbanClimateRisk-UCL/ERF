@@ -106,13 +106,13 @@ jobs:
           -DCMAKE_C_COMPILER="${CONDA_PREFIX}/bin/gcc" \
           -DCMAKE_CXX_COMPILER="${CONDA_PREFIX}/bin/g++" \
           -DCMAKE_Fortran_COMPILER="${CONDA_PREFIX}/bin/gfortran" \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
           -DERF_DIM:STRING=3 \
           -DERF_ENABLE_MPI:BOOL=ON \
           -DERF_ENABLE_NETCDF:BOOL=ON \
           -DERF_ENABLE_NOAHMP:BOOL=ON \
           -DERF_ENABLE_HDF5:BOOL=ON \
-          -DERF_ENABLE_KOKKOS:BOOL=ON \
           -DERF_ENABLE_EKAT:BOOL=ON \
           -DERF_ENABLE_RRTMGP:BOOL=ON \
           -DHDF5_ROOT="${CONDA_PREFIX}" \
@@ -209,7 +209,12 @@ jobs:
               echo "::error::Noah-MP build/tests did not succeed (${NOAHMP_RESULT})."
               exit 1
             fi
-          elif [ "${NOAHMP_RESULT}" != "skipped" ] && [ "${NOAHMP_RESULT}" != "success" ]; then
-            echo "::error::Unexpected Noah-MP job result (${NOAHMP_RESULT})."
+          elif [ "${RUN_NOAHMP}" = "false" ]; then
+            if [ "${NOAHMP_RESULT}" != "skipped" ] && [ "${NOAHMP_RESULT}" != "success" ]; then
+              echo "::error::Unexpected Noah-MP job result (${NOAHMP_RESULT})."
+              exit 1
+            fi
+          else
+            echo "::error::Malformed run-noahmp routing output ('${RUN_NOAHMP}')."
             exit 1
           fi

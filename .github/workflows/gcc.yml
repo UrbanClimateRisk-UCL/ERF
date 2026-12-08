@@ -81,11 +81,15 @@ jobs:
         export CCACHE_MAXSIZE=300M
         ccache -z
 
+        set +e
         cmake --build ${{runner.workspace}}/ERF/build --parallel 2 --verbose \
-        2>&1 | tee -a ${{runner.workspace}}/build-output.txt;
+          2>&1 | tee -a ${{runner.workspace}}/build-output.txt
+        build_rc=${PIPESTATUS[0]}
+        set -e
 
         ccache -s
         du -hs ~/.cache/ccache
+        exit ${build_rc}
 
     - name: Report
       run: |
@@ -142,7 +146,12 @@ jobs:
               echo "::error::Linux GCC build/tests did not succeed (${LIBRARY_RESULT})."
               exit 1
             fi
-          elif [ "${LIBRARY_RESULT}" != "skipped" ] && [ "${LIBRARY_RESULT}" != "success" ]; then
-            echo "::error::Unexpected Linux GCC job result (${LIBRARY_RESULT})."
+          elif [ "${RUN_GCC}" = "false" ]; then
+            if [ "${LIBRARY_RESULT}" != "skipped" ] && [ "${LIBRARY_RESULT}" != "success" ]; then
+              echo "::error::Unexpected Linux GCC job result (${LIBRARY_RESULT})."
+              exit 1
+            fi
+          else
+            echo "::error::Malformed run-gcc routing output ('${RUN_GCC}')."
             exit 1
           fi
