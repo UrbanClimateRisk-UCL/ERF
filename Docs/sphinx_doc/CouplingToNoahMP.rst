@@ -304,6 +304,53 @@ into the physics on the first ``Advance``.
    input — printing a warning that the restarted land trajectory will differ from
    a cold start. Such restarts are therefore not bitwise reproducible.
 
+.. _noahmp-slucm:
+
+Single-Layer Urban Canopy Model (SLUCM)
+---------------------------------------
+
+When ``SF_URBAN_PHYSICS = 1`` is set in ``namelist.erf``, Noah-MP runs the
+WRF Single-Layer Urban Canopy Model (SLUCM; Kusaka et al. 2001; Chen et al.
+2011) as an explicit urban tile blended with the Noah-MP natural tile by the
+urban area fraction ``FRC_URB2D``.
+
+Requirements and configuration:
+
+-  **Run-directory table.** Place ``URBPARM.TBL`` (shipped under
+   ``Submodules/Noah-MP/drivers/erf/URBPARM.TBL``) alongside ``namelist.erf``
+   and ``NoahmpTable.TBL``. Four soil layers (``NSOIL = 4``) are required, and
+   ``USE_WUDAPT_LCZ = 0`` (standard three-class urban table).
+-  **Urban fraction.** ``FRC_URB2D`` is read from the WRF input file when
+   present; when absent, SLUCM falls back to the ``URBPARM.TBL`` category
+   fractions and ERF synchronizes ``urb_frac_lev`` (2-D ``urb_frac`` output)
+   from Noah-MP's resolved fraction.
+-  **Surface roughness.** Set ``erf.most.roughness_type_land = "lsm"`` so
+   ``SurfaceLayer`` refreshes land ``z0`` each step from Noah-MP's blended
+   aerodynamic roughness ``ZNT`` (which combines rural and urban tiles via
+   neutral drag-coefficient blending at the forcing height).
+-  **Reference height and calendar.** ERF stages the simulation calendar
+   (``YR``, ``JULIAN``, ``DECLIN``) and the physical first-level height above
+   terrain (``ZLVL``, computed from ``z_phys_nd`` on stretched/terrain-fitted
+   meshes) into Noah-MP on every firing, so SLUCM solar geometry and canyon
+   forcing height stay consistent with the atmosphere.
+-  **Blended outputs and restart.** Sensible heat (``HFX``), kinematic moisture
+   flux (``QFX``), surface stresses (``TAU_EW``/``TAU_NS``), four-band albedos,
+   emissivity, radiative skin temperature (``TSK``), and 2-m diagnostics
+   (``temperature_2m``, ``water_vapor_mixing_ratio_2m``) all include the SLUCM
+   urban tile. The full SLUCM prognostic state (facet temperatures, layer
+   profiles, canyon humidity, ``SFCDIF_URB`` relaxation state, and moisture
+   history) participates in :ref:`noahmp-checkpoint-restart`.
+-  **Incompatibility guards.** ERF aborts at initialization if SLUCM is enabled
+   together with ``erf.buildings_type = ImmersedForcing``,
+   ``erf.terrain_type = ImmersedForcing``, or ``erf.forest_file`` (forest drag)
+   to prevent double-counting urban drag/geometry. On multi-level runs, fine
+   levels must supply their own per-level WRF input file
+   (``erf.nc_init_file_<lev>``) rather than interpolating coarse-level land
+   fields across levels.
+-  **End-to-end smoke test.** ``Exec/RegTests/SLUCM_Smoke`` exercises the
+   coupled urban run, anthropogenic heat (``AHOPTION = 1``), and bulk-urban
+   control with ``erf.most.roughness_type_land = "lsm"``.
+
 Generating the C++–Fortran Coupling Glue
 ========================================
 

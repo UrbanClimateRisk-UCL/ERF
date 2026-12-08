@@ -68,14 +68,16 @@ public:
              const double& time_d,
              const double& dt_advance_d,
              const int& nstep,
-             const bool updated_lev0)
+             const bool updated_lev0,
+             const amrex::MultiFab* z_phys_nd = nullptr)
     {
         amrex::Real time = static_cast<amrex::Real>(time_d);
         amrex::Real dt_advance = static_cast<amrex::Real>(dt_advance_d);
         m_lsm_model[lev]->Advance_With_State(lev, cons_in, xvel_in, yvel_in,
                                              hfx3_out, qfx3_out,
                                              precip_sources,
-                                             time, dt_advance, nstep, updated_lev0);
+                                             time, dt_advance, nstep, updated_lev0,
+                                             z_phys_nd);
     }
 
     void
@@ -154,6 +156,11 @@ public:
     Set_Lev0_Data_Ptr (const int& lev) {
         // Ensure the same type of model for copy in place of flux data
         if ( (lev > 0) && typeid(m_lsm_model[lev]) == typeid(m_lsm_model[0]) ) {
+            if (Is_SLUCM_Active(0) && !Has_Per_Level_Land_File(lev)) {
+                amrex::Abort("SLUCM (SF_URBAN_PHYSICS > 0) requires a per-level WRF input file "
+                             "(erf.nc_init_file_<lev>) on fine levels; urban morphology cannot be "
+                             "interpolated across levels via interp_from_lev0.");
+            }
             int ndata = this->Get_Data_Size();
             for (int varIdx(0); varIdx<ndata; ++varIdx) {
                 amrex::MultiFab* Lev0_Data_Ptr = this->Get_Data_Ptr(0, varIdx);
@@ -205,6 +212,20 @@ public:
 
     void
     Read_Lsm_Restart (const int& lev, const std::string& dir) { m_lsm_model[lev]->Read_Lsm_Restart(dir); }
+
+    bool
+    Is_SLUCM_Active (const int& lev) const
+    {
+        return (lev >= 0 && lev < int(m_lsm_model.size()) && m_lsm_model[lev] != nullptr)
+            ? m_lsm_model[lev]->Is_SLUCM_Active() : false;
+    }
+
+    bool
+    Has_Per_Level_Land_File (const int& lev) const
+    {
+        return (lev >= 0 && lev < int(m_lsm_model.size()) && m_lsm_model[lev] != nullptr)
+            ? m_lsm_model[lev]->Has_Per_Level_Land_File() : true;
+    }
 
     void
     Plot_Lsm_Data (double time,

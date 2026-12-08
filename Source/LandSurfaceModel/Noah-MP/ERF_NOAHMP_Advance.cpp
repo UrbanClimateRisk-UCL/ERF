@@ -9,11 +9,14 @@
 #include <limits>
 
 #include <AMReX_Print.H>
+#include <AMReX_Reduce.H>
+#include <AMReX_ParallelDescriptor.H>
 
 #include <ERF_NOAHMP.H>
 #include <ERF_Constants.H>
 #include <ERF_EOS.H>
 #include <ERF_OrbCosZenith.H>
+#include <ERF_TerrainMetrics.H>
 #include "ERF_NOAHMP_ResultPolicy.H"
 
 using namespace amrex;
@@ -365,7 +368,8 @@ NOAHMP::Advance_With_State (const int& lev,
                             const Real& elapsed_time,
                             const Real& dt,
                             const int& nstep,
-                            const bool updated_lev0)
+                            const bool updated_lev0,
+                            const MultiFab* z_phys_nd)
 {
     amrex::ignore_unused(dt);
 
@@ -441,6 +445,38 @@ NOAHMP::Advance_With_State (const int& lev,
             noah_declin = static_cast<Real>(delta);
         }
 
+        // Compute the MPI-decomposition-invariant first-level cell-center height
+        // above terrain so Noah-MP's DZ8W = 2*ZLVL and SLUCM's ZA_URB match ERF's
+        // physical forcing height (including stretched WRF vertical grids).
+        // Collective across all ranks (including land-free ranks).
+        Real z_sum = Real(0.0);
+        Long n_sfc_cells = 0;
+        if (z_phys_nd != nullptr) {
+            ReduceOps<ReduceOpSum> reduce_op;
+            ReduceData<Real> reduce_data(reduce_op);
+            using ReduceTuple = typename decltype(reduce_data)::Type;
+            for (MFIter mfi(cons_in); mfi.isValid(); ++mfi) {
+                Box bx = mfi.tilebox();
+                if (bx.smallEnd(2) != klo) { continue; }
+                bx.makeSlab(2, klo);
+                n_sfc_cells += bx.numPts();
+                const Array4<const Real>& z_arr = z_phys_nd->const_array(mfi);
+                reduce_op.eval(bx, reduce_data,
+                    [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple {
+                        return {Compute_Zrel_AtCellCenter(i, j, k, z_arr)};
+                    });
+            }
+            z_sum = amrex::get<0>(reduce_data.value(reduce_op));
+            ParallelDescriptor::ReduceRealSum(z_sum);
+            ParallelDescriptor::ReduceLongSum(n_sfc_cells);
+        }
+        const Real noah_zlvl = (n_sfc_cells > 0)
+            ? (z_sum / static_cast<Real>(n_sfc_cells))
+            : (Real(0.5) * m_geom.CellSize(2));
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            std::isfinite(noah_zlvl) && noah_zlvl > Real(0.0),
+            "Noah-MP Advance: computed reference height ZLVL must be finite and positive.");
+
         // Loop over blocks: ERF -> Noahmp, drive the land model, Noahmp -> ERF.
         int idb = 0;
         for (MFIter mfi(cons_in); mfi.isValid(); ++mfi, ++idb) {
@@ -474,6 +510,7 @@ NOAHMP::Advance_With_State (const int& lev,
             //     these, and before the calendar was wired they were frozen at
             //     2000-01-01.
             blk.io->itimestep = m_itimestep;
+            blk.io->ZLVL      = static_cast<noahmp_real>(noah_zlvl);
             blk.io->YR        = noah_yr;
             blk.io->JULIAN    = static_cast<noahmp_real>(noah_julian);
             blk.io->DECLIN    = static_cast<noahmp_real>(noah_declin);

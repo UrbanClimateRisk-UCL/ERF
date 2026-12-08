@@ -18,6 +18,7 @@
 #include <ERF_Constants.H>
 #include <ERF_EpochTime.H>
 #include <NoahmpFatal.H>
+#include "ERF_NOAHMP_ResultPolicy.H"
 
 using namespace amrex;
 
@@ -255,6 +256,11 @@ NOAHMP::Init (const int& lev,
             noahmpio->rank = ParallelDescriptor::MyProc();
             noahmpio->comm = MPI_Comm_c2f(ParallelDescriptor::Communicator());
 
+            // Stage initial ZLVL from ERF's uniform vertical cell center before
+            // ReadNamelist() so Noah-MP knows ERF owns the reference height
+            // (Advance_With_State refreshes ZLVL from z_phys_nd each firing).
+            noahmpio->ZLVL = static_cast<noahmp_real>(Real(0.5) * m_geom.CellSize(2));
+
             // namelist.erf holds noahmpio-specific parameters, read Fortran-side.
             noahmpio->ReadNamelist();
 
@@ -337,6 +343,52 @@ NOAHMP::Init (const int& lev,
 
             // Compute initial values not supplied by the land file
             noahmpio->InitMain();
+
+            // When SLUCM is active, seed the ERF-side noahmp_urban_fraction field
+            // from Noah-MP's resolved frc_urb2d (which includes URBPARM.TBL fallback
+            // when wrfinput omits FRC_URB2D) so ERF can sync urb_frac_lev before step 1.
+            if (noahmpio->SF_URBAN_PHYSICS > 0) {
+                Array4<Real> tmp_arr = noahmp_output_tmp[idb]->array();
+                LoopOnCpu(bx, [&] (int i, int j, int) noexcept {
+                    const Real raw = static_cast<Real>(noahmpio->frc_urb2d(i, j));
+                    tmp_arr(i, j, 0, NoahmpOutputComp::o_noahmp_frc_urb) =
+                        noahmp_result_policy::clamp_urban_fraction(raw);
+                });
+                Array4<Real> frc_arr = lsm_fab_data[LsmData_NOAHMP::noahmp_urban_fraction]->array(mfi);
+                ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept {
+                    frc_arr(i, j, 0) = tmp_arr(i, j, 0, NoahmpOutputComp::o_noahmp_frc_urb);
+                });
+            }
+        }
+
+        // Broadcast SF_URBAN_PHYSICS across all ranks (including land-free ranks)
+        // and enforce SLUCM option compatibility before writing initial land output.
+        for (size_t b = 1; b < noahmpio_vect.size(); ++b) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+                noahmpio_vect[b].SF_URBAN_PHYSICS == noahmpio_vect[0].SF_URBAN_PHYSICS,
+                "Noah-MP Init: SF_URBAN_PHYSICS differs across local boxes.");
+        }
+        m_sf_urban_physics = noahmpio_vect.empty() ? std::numeric_limits<int>::lowest()
+                                                   : noahmpio_vect[0].SF_URBAN_PHYSICS;
+        ParallelDescriptor::ReduceIntMax(m_sf_urban_physics);
+        if (m_sf_urban_physics == std::numeric_limits<int>::lowest()) {
+            m_sf_urban_physics = 0;
+        }
+        {
+            noahmp_result_policy::SlucmConfigFlags cfg;
+            cfg.sf_urban_active         = (m_sf_urban_physics > 0);
+            cfg.immersed_buildings      = m_has_immersed_buildings;
+            cfg.immersed_terrain        = m_has_immersed_terrain;
+            cfg.forest_drag             = m_do_forest_drag;
+            cfg.lev                     = lev;
+            cfg.has_per_level_land_file = m_has_nc_file;
+            if (const char* err = noahmp_result_policy::slucm_config_error(cfg)) {
+                amrex::Abort(err);
+            }
+        }
+        if (m_sf_urban_physics > 0) {
+            Gpu::streamSynchronize();
+            lsm_fab_data[LsmData_NOAHMP::noahmp_urban_fraction]->FillBoundary(m_lsm_geom.periodicity());
         }
 
         // Initial land plotfile (tag 0); must run on the land-owning subcomm, not the

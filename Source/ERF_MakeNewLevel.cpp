@@ -7,6 +7,7 @@
  * The routines here call common routines in ERF_MakeNewArrays.cpp
 */
 
+#include <cmath>
 #include <memory>
 
 #include "AMReX_buildInfo.H"
@@ -16,6 +17,40 @@
 #include "ERF_ProbCommon.H"
 
 using namespace amrex;
+
+namespace {
+
+void sync_urb_frac_from_lsm (int lev,
+                             LandSurface& lsm,
+                             const SolverChoice& solverChoice,
+                             Vector<Vector<std::unique_ptr<MultiFab>>>& urb_frac_lev,
+                             const Geometry& geom_lev)
+{
+    if (solverChoice.lsm_type != LandSurfaceType::NOAHMP ||
+        !lsm.Is_SLUCM_Active(lev) ||
+        urb_frac_lev[lev].empty() || !urb_frac_lev[lev][0]) {
+        return;
+    }
+    const MultiFab* lsm_urb = lsm.Get_Data_Ptr(lev, "noahmp_urban_fraction");
+    if (!lsm_urb) {
+        return;
+    }
+    const Real undef = lsm_undefined;
+    for (MFIter mfi(*(urb_frac_lev[lev][0]), TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.tilebox();
+        const Array4<Real>& dst_arr = urb_frac_lev[lev][0]->array(mfi);
+        const Array4<const Real>& src_arr = lsm_urb->const_array(mfi);
+        ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept {
+            const Real val = src_arr(i, j, 0);
+            if (std::isfinite(val) && val > Real(-9990.0) && val < Real(0.5) * undef) {
+                dst_arr(i, j, 0) = amrex::min(amrex::max(val, zero), one);
+            }
+        });
+    }
+    urb_frac_lev[lev][0]->FillBoundary(geom_lev.periodicity());
+}
+
+} // namespace
 
 // Make a new level from scratch using provided BoxArray and DistributionMapping.
 // This is called both for initialization and for restart
@@ -209,6 +244,11 @@ void ERF::MakeNewLevelFromScratch (int lev, Real time, const BoxArray& ba_in,
             terrain_blanking[lev]->FillBoundary(geom[lev].periodicity());
         }
     }
+
+    // Sync urb_frac_lev from Noah-MP's resolved FRC_URB2D when SLUCM is active so
+    // plt2d urb_frac reflects URBPARM.TBL fallbacks (and survives restart) whenever
+    // wrfinput omits FRC_URB2D.
+    sync_urb_frac_from_lsm(lev, lsm, solverChoice, urb_frac_lev, geom[lev]);
 
      // Read in tables needed for windfarm simulations
     // fill in Nturb multifab - number of turbines in each mesh cell
@@ -528,6 +568,7 @@ ERF::MakeNewLevelFromCoarse (int lev, Real time, const BoxArray& ba,
         lsm.Set_Lev0_Data_Ptr(lev);
         lsm.Set_Lev0_Flux_Ptr(lev);
     }
+    sync_urb_frac_from_lsm(lev, lsm, solverChoice, urb_frac_lev, geom[lev]);
 
     // ********************************************************************************************
     // Create the SurfaceLayer arrays at this (new) level

@@ -44,7 +44,8 @@ class NullSurf {
                         const amrex::Real& /*elapsed_time*/,
                         const amrex::Real& /*dt_advance*/,
                         const int& /*nstep*/,
-                        const bool /*updated_lev0*/) { }
+                        const bool /*updated_lev0*/,
+                        const amrex::MultiFab* /*z_phys_nd*/ = nullptr) { }
 
     virtual
     void
@@ -156,6 +157,16 @@ class NullSurf {
     virtual
     void
     Read_Lsm_Restart (const std::string& /*dir*/) { }
+
+    // Urban canopy status (SLUCM active on this level) and per-level land-file
+    // presence; used to enforce SLUCM fine-level and urb_frac sync contracts.
+    virtual
+    bool
+    Is_SLUCM_Active () const { return false; }
+
+    virtual
+    bool
+    Has_Per_Level_Land_File () const { return true; }
 
  private:
     int m_lsm_size = 0;

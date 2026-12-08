@@ -200,9 +200,10 @@ def main(argv=None) -> int:
         print(f"TH2_URB2D urban range: [{float(th2_u.min()):.2f}, {float(th2_u.max()):.2f}] K, "
               f"Q2_URB2D range: [{float(q2_u.min()):.5f}, {float(q2_u.max()):.5f}] kg/kg")
 
-        # Verify ERF's 2-D NetCDF temperature_2m and water_vapor_mixing_ratio_2m
-        # blend the urban tile (required unless explicitly opted out via --allow-no-plt2d).
+        # Verify ERF's 2-D NetCDF temperature_2m, water_vapor_mixing_ratio_2m,
+        # urb_frac, and coupled LSM z0 (required unless opted out via --allow-no-plt2d).
         plt2d_last = os.path.join(urban_dir, f"plt2d{su[-1][0]:05d}_d01.nc")
+        plt2d_last_r = os.path.join(rural_dir, f"plt2d{sr[-1][0]:05d}_d01.nc")
         if not args.allow_no_plt2d:
             if not os.path.isfile(plt2d_last):
                 failures.append(f"expected 2-D NetCDF plotfile {plt2d_last} is missing")
@@ -246,6 +247,57 @@ def main(argv=None) -> int:
                             if not np.isfinite(dq2_err) or dq2_err > 1.0e-5:
                                 failures.append(f"ERF water_vapor_mixing_ratio_2m does not match urban-blended "
                                                 f"2 m mixing ratio (max |err| = {dq2_err:g} kg/kg)")
+
+                    if "urb_frac" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks urb_frac")
+                    else:
+                        uf_erf = np.array(pnc.variables["urb_frac"][:], dtype=np.float64)
+                        if uf_erf.ndim == 3:
+                            uf_erf = uf_erf[0, :, :]
+                        duf_err = float(np.abs(uf_erf - frc_out).max())
+                        print(f"ERF plt2d urb_frac vs Noah-MP FRC_URB2D: max |err| {duf_err:.3g}")
+                        if not np.isfinite(duf_err) or duf_err > 1.0e-6:
+                            failures.append(f"ERF plt2d urb_frac differs from Noah-MP FRC_URB2D "
+                                            f"(max |err| = {duf_err:g})")
+
+                    if "z0" not in pnc.variables:
+                        failures.append(f"{plt2d_last} lacks z0")
+                    elif not os.path.isfile(plt2d_last_r):
+                        failures.append(f"expected control 2-D NetCDF plotfile {plt2d_last_r} is missing")
+                    else:
+                        z0_u = np.array(pnc.variables["z0"][:], dtype=np.float64)
+                        if z0_u.ndim == 3:
+                            z0_u = z0_u[0, :, :]
+                        with Dataset(plt2d_last_r) as pnc_r:
+                            if "z0" not in pnc_r.variables:
+                                failures.append(f"{plt2d_last_r} lacks z0")
+                                z0_r = None
+                            else:
+                                z0_r = np.array(pnc_r.variables["z0"][:], dtype=np.float64)
+                                if z0_r.ndim == 3:
+                                    z0_r = z0_r[0, :, :]
+                        if z0_r is not None:
+                            znt_u = du["ZNT"]
+                            znt_r = read(last_r, ["ZNT"])["ZNT"]
+                            if not (np.all(np.isfinite(z0_u)) and np.all(np.isfinite(z0_r))):
+                                failures.append("non-finite values in ERF plt2d z0")
+                            else:
+                                err_z0_u = float(np.abs(z0_u - znt_u).max())
+                                err_z0_r = float(np.abs(z0_r - znt_r).max())
+                                dz0_urb = float(np.abs(z0_u - z0_r)[mask].max())
+                                dz0_rur = float(np.abs(z0_u - z0_r)[~mask].max())
+                                print(f"ERF plt2d z0 vs Noah-MP ZNT (roughness_type_land=lsm): "
+                                      f"urban max |err| {err_z0_u:.3g} m, control max |err| {err_z0_r:.3g} m; "
+                                      f"|z0_u - z0_r| urban {dz0_urb:.4g} m, rural {dz0_rur:.3g} m")
+                                if err_z0_u > 1.0e-5 or err_z0_r > 1.0e-5:
+                                    failures.append(f"ERF plt2d z0 does not track Noah-MP ZNT "
+                                                    f"(urban err={err_z0_u:g} m, control err={err_z0_r:g} m)")
+                                if dz0_urb <= 1.0e-4:
+                                    failures.append(f"ERF plt2d z0 did not respond to SLUCM on urban cells "
+                                                    f"(max |diff| = {dz0_urb:g} m)")
+                                if dz0_rur != 0.0:
+                                    failures.append(f"ERF plt2d z0 changed on rural cells "
+                                                    f"(max |diff| = {dz0_rur:g} m)")
 
         # ---- 3. the SLUCM tile closes its own budget -----------------------
         rn, sh, lh, g = (du["RN_URB2D"], du["SH_URB2D"],
