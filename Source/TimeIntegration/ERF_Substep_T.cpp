@@ -1,5 +1,6 @@
 
 #include <ERF_TI_fast_headers.H>
+#include <ERF_PhysBCFunct.H>
 
 using namespace amrex;
 
@@ -71,7 +72,11 @@ void erf_substep_T (int step, int /*nrk*/,
                     bool l_reflux,
                     bool l_real_bc,
                     const Real* sinesq_stag_d,
-                    const Real l_damp_coef)
+                    const Real l_damp_coef,
+                    ERFFillPatcher* FPr_u,
+                    ERFFillPatcher* FPr_v,
+                    const double new_substep_time,
+                    Vector<BCRec>* domain_bcs_type)
 {
     BL_PROFILE_REGION("erf_substep_T()");
 
@@ -258,10 +263,6 @@ void erf_substep_T (int step, int /*nrk*/,
         const Array4<Real>& cur_xmom = S_data[IntVars::xmom].array(mfi);
         const Array4<Real>& cur_ymom = S_data[IntVars::ymom].array(mfi);
 
-        // These store the advection momenta which we will use to update the slow variables
-        const Array4<Real>& avg_xmom_arr = avg_xmom.array(mfi);
-        const Array4<Real>& avg_ymom_arr = avg_ymom.array(mfi);
-
         const Array4<const Real>& z_nd   = z_phys_nd->const_array(mfi);
 
         const Array4<const Real>& pi_stage_ca = pi_stage.const_array(mfi);
@@ -318,8 +319,6 @@ void erf_substep_T (int step, int /*nrk*/,
                     new_drho_u(i,j,k+1) = new_drho_u(i,j,k);
                 }
 
-                avg_xmom_arr(i,j,k) += facinv*new_drho_u(i,j,k);
-
                 cur_xmom(i,j,k) = stage_xmom(i,j,k) + new_drho_u(i,j,k);
             },
             [=] AMREX_GPU_DEVICE (int i, int j, int k)
@@ -353,11 +352,122 @@ void erf_substep_T (int step, int /*nrk*/,
                     new_drho_v(i,j,k+1) = new_drho_v(i,j,k);
                 }
 
-                avg_ymom_arr(i,j,k) += facinv*new_drho_v(i,j,k);
-
                 cur_ymom(i,j,k) = stage_ymom(i,j,k) + new_drho_v(i,j,k);
             });
         } // end profile
+    }
+
+    // Enforce prescribed coarse-to-fine normal momentum on interior nest
+    // boundary faces BEFORE continuity builds mass fluxes from new_drho_u/v.
+    if (level > 0 && FPr_u != nullptr && FPr_v != nullptr && domain_bcs_type != nullptr) {
+        const Box x_minbx = S_data[IntVars::xmom].boxArray().minimalBox();
+        const Box y_minbx = S_data[IntVars::ymom].boxArray().minimalBox();
+        const bool touches_phys_x = (x_minbx.smallEnd(0) <= domlo.x) || (x_minbx.bigEnd(0) >= domhi.x + 1);
+        const bool touches_phys_y = (y_minbx.smallEnd(1) <= domlo.y) || (y_minbx.bigEnd(1) >= domhi.y + 1);
+        PhysBCFunctNoOp null_bc;
+
+        MultiFab xmom_bdy_tmp, ymom_bdy_tmp;
+        if (touches_phys_x) {
+            xmom_bdy_tmp.define(S_data[IntVars::xmom].boxArray(), S_data[IntVars::xmom].DistributionMap(), 1, 0);
+            MultiFab::Copy(xmom_bdy_tmp, S_data[IntVars::xmom], 0, 0, 1, 0);
+            FPr_u->FillSet(xmom_bdy_tmp, new_substep_time, null_bc, *domain_bcs_type);
+        } else {
+            FPr_u->FillSet(S_data[IntVars::xmom], new_substep_time, null_bc, *domain_bcs_type);
+        }
+        if (touches_phys_y) {
+            ymom_bdy_tmp.define(S_data[IntVars::ymom].boxArray(), S_data[IntVars::ymom].DistributionMap(), 1, 0);
+            MultiFab::Copy(ymom_bdy_tmp, S_data[IntVars::ymom], 0, 0, 1, 0);
+            FPr_v->FillSet(ymom_bdy_tmp, new_substep_time, null_bc, *domain_bcs_type);
+        } else {
+            FPr_v->FillSet(S_data[IntVars::ymom], new_substep_time, null_bc, *domain_bcs_type);
+        }
+
+        const iMultiFab* mask_u = FPr_u->GetMask();
+        const iMultiFab* mask_v = FPr_v->GetMask();
+        const int set_mask_u = FPr_u->GetSetMaskVal();
+        const int set_mask_v = FPr_v->GetSetMaskVal();
+
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+        for (MFIter mfi(S_stage_data[IntVars::cons], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            Box bx  = mfi.validbox();
+            Box tbx = mfi.nodaltilebox(0);
+            Box tby = mfi.nodaltilebox(1);
+            const auto& bx_lo = lbound(bx);
+            const auto& bx_hi = ubound(bx);
+
+            const Array4<const Real>& stage_xmom = S_stage_data[IntVars::xmom].const_array(mfi);
+            const Array4<const Real>& stage_ymom = S_stage_data[IntVars::ymom].const_array(mfi);
+            const Array4<      Real>& cur_xmom   = S_data[IntVars::xmom].array(mfi);
+            const Array4<      Real>& cur_ymom   = S_data[IntVars::ymom].array(mfi);
+            const Array4<const Real>& bdy_xmom   = touches_phys_x ? xmom_bdy_tmp.const_array(mfi) : cur_xmom;
+            const Array4<const Real>& bdy_ymom   = touches_phys_y ? ymom_bdy_tmp.const_array(mfi) : cur_ymom;
+            const Array4<      Real>& new_drho_u = New_rho_u.array(mfi);
+            const Array4<      Real>& new_drho_v = New_rho_v.array(mfi);
+            const Array4<const int >& umask_arr  = mask_u->const_array(mfi);
+            const Array4<const int >& vmask_arr  = mask_v->const_array(mfi);
+
+            ParallelFor(tbx, tby,
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                if (i > domlo.x && i < domhi.x + 1 && umask_arr(i,j,k) == set_mask_u) {
+                    const Real xmom_prescribed = bdy_xmom(i,j,k);
+                    cur_xmom(i,j,k) = xmom_prescribed;
+                    const Real drho_u_fixed = xmom_prescribed - stage_xmom(i,j,k);
+                    new_drho_u(i,j,k) = drho_u_fixed;
+                    if (k == bx_lo.z && k != domlo.z) {
+                        new_drho_u(i,j,k-1) = drho_u_fixed;
+                    } else if (k == bx_hi.z) {
+                        new_drho_u(i,j,k+1) = drho_u_fixed;
+                    }
+                }
+            },
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                if (j > domlo.y && j < domhi.y + 1 && vmask_arr(i,j,k) == set_mask_v) {
+                    const Real ymom_prescribed = bdy_ymom(i,j,k);
+                    cur_ymom(i,j,k) = ymom_prescribed;
+                    const Real drho_v_fixed = ymom_prescribed - stage_ymom(i,j,k);
+                    new_drho_v(i,j,k) = drho_v_fixed;
+                    if (k == bx_lo.z && k != domlo.z) {
+                        new_drho_v(i,j,k-1) = drho_v_fixed;
+                    } else if (k == bx_hi.z) {
+                        new_drho_v(i,j,k+1) = drho_v_fixed;
+                    }
+                }
+            });
+        }
+    }
+
+    // Accumulate metric- and map-factor-weighted horizontal mass fluxes into
+    // avg_xmom/avg_ymom once from the final corrected new_drho_u/v so scalar
+    // transport matches the continuity fluxes exactly on terrain and nest faces.
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+    for (MFIter mfi(S_stage_data[IntVars::cons], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+        Box tbx = mfi.nodaltilebox(0);
+        Box tby = mfi.nodaltilebox(1);
+        const Array4<const Real>& z_nd         = z_phys_nd->const_array(mfi);
+        const Array4<const Real>& mf_uy        = mapfac[MapFacType::u_y]->const_array(mfi);
+        const Array4<const Real>& mf_vx        = mapfac[MapFacType::v_x]->const_array(mfi);
+        const Array4<const Real>& new_drho_u   = New_rho_u.const_array(mfi);
+        const Array4<const Real>& new_drho_v   = New_rho_v.const_array(mfi);
+        const Array4<      Real>& avg_xmom_arr = avg_xmom.array(mfi);
+        const Array4<      Real>& avg_ymom_arr = avg_ymom.array(mfi);
+
+        ParallelFor(tbx, tby,
+        [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            Real h_zeta_x = myhalf * dzi *
+                ( z_nd(i,j  ,k+1) + z_nd(i,j+1,k+1)
+                 -z_nd(i,j  ,k  ) - z_nd(i,j+1,k  ) );
+            avg_xmom_arr(i,j,k) += facinv * new_drho_u(i,j,k) * h_zeta_x / mf_uy(i,j,0);
+        },
+        [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            Real h_zeta_y = myhalf * dzi *
+                ( z_nd(i  ,j,k+1) + z_nd(i+1,j,k+1)
+                 -z_nd(i  ,j,k  ) - z_nd(i+1,j,k  ) );
+            avg_ymom_arr(i,j,k) += facinv * new_drho_v(i,j,k) * h_zeta_y / mf_vx(i,j,0);
+        });
     }
 
     MultiFab Omega(S_data[IntVars::zmom].boxArray(), dm, 1, 1);

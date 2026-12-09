@@ -153,7 +153,11 @@ auto acoustic_substepping_fun = [&,one_d=one,zero_d=zero](int fast_step, int n_s
                           z_phys_nd[level], detJ_cc[level], dtau, beta_s, inv_fac,
                           mapfac[level],
                           fr_as_crse, fr_as_fine, l_use_moisture, l_reflux, solverChoice.use_real_bcs,
-                          (l_rayleigh_implicit) ? d_sinesq_ptrs[level].data() : nullptr, l_damp_coef);
+                          (l_rayleigh_implicit) ? d_sinesq_ptrs[level].data() : nullptr, l_damp_coef,
+                          (level > 0 && cf_set_width >= 0) ? &FPr_u[level-1] : nullptr,
+                          (level > 0 && cf_set_width >= 0) ? &FPr_v[level-1] : nullptr,
+                          new_substep_time,
+                          &domain_bcs_type);
 
         } else {
 
