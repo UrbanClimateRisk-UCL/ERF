@@ -165,6 +165,37 @@ void realbdy_bc_bxs_xy (const amrex::Box& bx,
                         const amrex::IntVect& ng_vect=amrex::IntVect(0,0,0));
 
 /*
+ * Check whether hydrostatically rebalanced wrfbdy dry-density (WRFBdyVars::R)
+ * is resident and allocated on all four lateral faces for [n_time, n_time_p1].
+ */
+inline bool
+realbdy_has_rho_data (const int n_time,
+                      const int n_time_p1,
+                      const amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data_xlo,
+                      const amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data_xhi,
+                      const amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data_ylo,
+                      const amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data_yhi,
+                      const std::unique_ptr<ReadBndryPlanes>& m_r2d)
+{
+    if (m_r2d) {
+        return false;
+    }
+    const auto has_face_rho = [n_time, n_time_p1] (const amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data) {
+        return n_time >= 0 && n_time_p1 >= 0 &&
+               n_time < static_cast<int>(bdy_data.size()) &&
+               n_time_p1 < static_cast<int>(bdy_data.size()) &&
+               static_cast<int>(bdy_data[n_time   ].size()) > WRFBdyVars::R &&
+               static_cast<int>(bdy_data[n_time_p1].size()) > WRFBdyVars::R &&
+               bdy_data[n_time   ][WRFBdyVars::R].isAllocated() &&
+               bdy_data[n_time_p1][WRFBdyVars::R].isAllocated();
+    };
+    return has_face_rho(bdy_data_xlo) &&
+           has_face_rho(bdy_data_xhi) &&
+           has_face_rho(bdy_data_ylo) &&
+           has_face_rho(bdy_data_yhi);
+}
+
+/*
  * Compute relaxation region RHS with wrfbdy
  */
 void realbdy_compute_interior_ghost_rhs (const double& total_time,
@@ -183,7 +214,9 @@ void realbdy_compute_interior_ghost_rhs (const double& total_time,
                                          amrex::Vector<amrex::Vector<amrex::FArrayBox>>& bdy_data_yhi,
                                          std::unique_ptr<ReadBndryPlanes>& m_r2d,
                                          const amrex::Real& c_p,
-                                         const amrex::Real& rdOcp);
+                                         const amrex::Real& rdOcp,
+                                         const bool nudge_rho = false,
+                                         amrex::MultiFab* cc_src_ptr = nullptr);
 
 /*
  * Compute relaxation region RHS at fine-crse interface

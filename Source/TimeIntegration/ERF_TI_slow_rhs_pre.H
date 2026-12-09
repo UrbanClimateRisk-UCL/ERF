@@ -374,7 +374,9 @@
                                                    S_rhs, S_data,
                                                    bdy_data_xlo, bdy_data_xhi,
                                                    bdy_data_ylo, bdy_data_yhi,
-                                                   m_r2d, l_c_p, l_rdOcp);
+                                                   m_r2d, l_c_p, l_rdOcp,
+                                                   solverChoice.real_bdy_nudge_rho,
+                                                   &cc_src);
             }
         }
 #endif
