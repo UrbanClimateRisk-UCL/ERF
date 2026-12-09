@@ -57,7 +57,14 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
     Real oma   = one - alpha;
 
     // Flags for read vars and index mapping
-    Vector<int> cons_read = {0, 1, 0, 0,
+    const bool use_rho_bdy = solverChoice.real_bdy_nudge_rho &&
+        realbdy_has_rho_data(n_time, n_time_p1,
+                             bdy_data_xlo, bdy_data_xhi,
+                             bdy_data_ylo, bdy_data_yhi, m_r2d);
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!solverChoice.real_bdy_nudge_rho || use_rho_bdy,
+        "erf.real_bdy_nudge_rho=true requested, but WRFBdyVars::R is unavailable in boundary data");
+
+    Vector<int> cons_read = {use_rho_bdy ? 1 : 0, 1, 0, 0,
                              1, 0, 0,
                              0, 0, 0,
                              0, 0, 0,
@@ -69,7 +76,8 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
     is_read.push_back( {0} ); // zvel
 
     // Real BC mapping (WRF/MetGrid)
-    Vector<int> cons_map = {Rho_comp, RealBdyVars::T, RhoKE_comp, RhoScalar_comp,
+    Vector<int> cons_map = {use_rho_bdy ? static_cast<int>(WRFBdyVars::R) : static_cast<int>(Rho_comp),
+                            RealBdyVars::T, RhoKE_comp, RhoScalar_comp,
                             RealBdyVars::QV, RhoQ2_comp, RhoQ3_comp,
                             RhoQ4_comp, RhoQ5_comp, RhoQ6_comp,
                             RhoQ7_comp, RhoQ8_comp, RhoQ9_comp,
@@ -188,7 +196,7 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
                                 dest_arr(i,j,k,comp_idx) = oma   * bdatxlo_n  (ii,jj,k,0)
                                                          + alpha * bdatxlo_np1(ii,jj,k,0);
                         }
-                        if (var_idx == Vars::cons) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
+                        if (var_idx == Vars::cons && comp_idx != Rho_comp) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
                     },
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
@@ -203,7 +211,7 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
                                 dest_arr(i,j,k,comp_idx) = oma   * bdatxhi_n  (ii,jj,k,0)
                                                          + alpha * bdatxhi_np1(ii,jj,k,0);
                         }
-                        if (var_idx == Vars::cons) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
+                        if (var_idx == Vars::cons && comp_idx != Rho_comp) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
                     });
 
                     // y-faces (do not include exterior x ghost cells)
@@ -219,7 +227,7 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
                             dest_arr(i,j,k,comp_idx) = oma   * bdatylo_n  (i,jj,k,0)
                                                      + alpha * bdatylo_np1(i,jj,k,0);
                         }
-                        if (var_idx == Vars::cons) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
+                        if (var_idx == Vars::cons && comp_idx != Rho_comp) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
                     },
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
@@ -232,7 +240,7 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
                             dest_arr(i,j,k,comp_idx) = oma   * bdatyhi_n  (i,jj,k,0)
                                                      + alpha * bdatyhi_np1(i,jj,k,0);
                         }
-                        if (var_idx == Vars::cons) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
+                        if (var_idx == Vars::cons && comp_idx != Rho_comp) dest_arr(i,j,k,comp_idx) *= dest_arr(i,j,k,Rho_comp);
                     });
                 } // mfi
 
@@ -261,34 +269,65 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
                     // Destination array
                     const Array4<Real>& dest_arr = mf.array(mfi);
 
+                    const bool scale_extrap_by_rho =
+                        use_rho_bdy && (var_idx == Vars::cons) && (comp_idx != Rho_comp);
+
                     // x-faces (includes y ghost cells)
                     ParallelFor(bx_xlo, bx_xhi,
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
                         int jj = std::max(j , dom_lo.y);
                             jj = std::min(jj, dom_hi.y);
-                        dest_arr(i,j,k,comp_idx) = (comp_idx > RhoQ1_comp) ? Real(0.) :
-                                                                            dest_arr(i_xlo,jj,k,comp_idx);
+                        if (comp_idx > RhoQ1_comp) {
+                            dest_arr(i,j,k,comp_idx) = Real(0.);
+                        } else if (scale_extrap_by_rho) {
+                            dest_arr(i,j,k,comp_idx) =
+                                (dest_arr(i_xlo,jj,k,comp_idx) / dest_arr(i_xlo,jj,k,Rho_comp))
+                                * dest_arr(i,j,k,Rho_comp);
+                        } else {
+                            dest_arr(i,j,k,comp_idx) = dest_arr(i_xlo,jj,k,comp_idx);
+                        }
                     },
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
                         int jj = std::max(j , dom_lo.y);
                             jj = std::min(jj, dom_hi.y);
-                        dest_arr(i,j,k,comp_idx) = (comp_idx > RhoQ1_comp) ? Real(0.) :
-                                                                             dest_arr(i_xhi,jj,k,comp_idx);
+                        if (comp_idx > RhoQ1_comp) {
+                            dest_arr(i,j,k,comp_idx) = Real(0.);
+                        } else if (scale_extrap_by_rho) {
+                            dest_arr(i,j,k,comp_idx) =
+                                (dest_arr(i_xhi,jj,k,comp_idx) / dest_arr(i_xhi,jj,k,Rho_comp))
+                                * dest_arr(i,j,k,Rho_comp);
+                        } else {
+                            dest_arr(i,j,k,comp_idx) = dest_arr(i_xhi,jj,k,comp_idx);
+                        }
                     });
 
                     // y-faces (does not include x ghost cells)
                     ParallelFor(bx_ylo, bx_yhi,
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
-                        dest_arr(i,j,k,comp_idx) = (comp_idx > RhoQ1_comp) ? Real(0.) :
-                                                                             dest_arr(i,j_ylo,k,comp_idx);
+                        if (comp_idx > RhoQ1_comp) {
+                            dest_arr(i,j,k,comp_idx) = Real(0.);
+                        } else if (scale_extrap_by_rho) {
+                            dest_arr(i,j,k,comp_idx) =
+                                (dest_arr(i,j_ylo,k,comp_idx) / dest_arr(i,j_ylo,k,Rho_comp))
+                                * dest_arr(i,j,k,Rho_comp);
+                        } else {
+                            dest_arr(i,j,k,comp_idx) = dest_arr(i,j_ylo,k,comp_idx);
+                        }
                     },
                     [=] AMREX_GPU_DEVICE (int i, int j, int k)
                     {
-                        dest_arr(i,j,k,comp_idx) = (comp_idx > RhoQ1_comp) ? Real(0.) :
-                                                                             dest_arr(i,j_yhi,k,comp_idx);
+                        if (comp_idx > RhoQ1_comp) {
+                            dest_arr(i,j,k,comp_idx) = Real(0.);
+                        } else if (scale_extrap_by_rho) {
+                            dest_arr(i,j,k,comp_idx) =
+                                (dest_arr(i,j_yhi,k,comp_idx) / dest_arr(i,j_yhi,k,Rho_comp))
+                                * dest_arr(i,j,k,Rho_comp);
+                        } else {
+                            dest_arr(i,j,k,comp_idx) = dest_arr(i,j_yhi,k,comp_idx);
+                        }
                     });
                 } // mfi
             } // is_read

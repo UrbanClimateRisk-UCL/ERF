@@ -673,6 +673,25 @@ struct SolverChoice {
         // Which approach to nudging the moist variables in the boundary region?
         pp.query("bdy_moist_nudge_type",bdy_moist_nudge_type);
 
+        // Opt-in dry-density (Rho) lateral boundary imposition & Davies relaxation from wrfbdy
+        pp.query("real_bdy_nudge_rho",real_bdy_nudge_rho);
+        if (real_bdy_nudge_rho) {
+            if (!use_real_bcs || init_type != InitType::WRFInput) {
+                amrex::Error("erf.real_bdy_nudge_rho=true requires erf.use_real_bcs=true and erf.init_type=WRFInput");
+            }
+            if (terrain_type == TerrainType::MovingFittedMesh) {
+                amrex::Error("erf.real_bdy_nudge_rho=true is not supported with terrain_type=MovingFittedMesh");
+            }
+            if (anelastic[0] != 0 || fixed_density[0] != 0) {
+                amrex::Error("erf.real_bdy_nudge_rho=true is incompatible with anelastic or fixed_density at level 0");
+            }
+            if (bdy_nudge_factor <= zero) {
+                amrex::Error("erf.real_bdy_nudge_rho=true requires erf.bdy_nudge_factor > 0");
+            }
+            amrex::Print() << "Real boundary dry-density (Rho) nudging: enabled (bdy_nudge_factor = "
+                           << bdy_nudge_factor << ")" << std::endl;
+        }
+
         // Are me transporting the scalar component?
         pp.query("transport_scalar",transport_scalar);
 
@@ -1466,6 +1485,9 @@ struct SolverChoice {
 
     // Which approach to nudging the moist variables in the boundary region?
     int bdy_moist_nudge_type = 0;
+
+    // Impose and Davies-relax dry-air density (Rho_comp) from wrfbdy WRFBdyVars::R?
+    bool real_bdy_nudge_rho {false};
 
     // Use forest canopy model?
     bool do_forest_drag {false};

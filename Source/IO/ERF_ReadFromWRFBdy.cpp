@@ -1,3 +1,4 @@
+#include <cmath>
 #include <sstream>
 #include <string>
 #include <ctime>
@@ -120,8 +121,11 @@ convert_wrfbdy_data (const int itime,
                      const bool& use_moist,
                      const bool rebalance_wrf_state)
 {
-    // Temporary bdy data structures for global reductions
-    int vsize = bdy_data[itime].size() - 3; // Don't do PH, MU, or PC
+    // Temporary bdy data structures for global reductions (U, V, T, QV, R)
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        static_cast<int>(bdy_data[itime].size()) == WRFBdyVars::NumTypes,
+        "convert_wrfbdy_data expects exactly WRFBdyVars::NumTypes slots");
+    constexpr int vsize = WRFBdyVars::R + 1; // Convert U, V, T, QV, R only (skip PH, MU, PC)
     amrex::Vector<amrex::FArrayBox> bdy_data_tmp; bdy_data_tmp.resize(vsize);
     for (int ivar(0); ivar < vsize; ++ivar) {
         bdy_data_tmp[ivar].resize(bdy_data[itime][ivar].box(),1,The_Managed_Arena());
@@ -183,6 +187,9 @@ convert_wrfbdy_data (const int itime,
     for ( MFIter mfi(*mask_c); mfi.isValid(); ++mfi )
     {
         Box tbx = mfi.tilebox();
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            tbx.smallEnd(2) == klo && tbx.bigEnd(2) == khi,
+            "convert_wrfbdy_data requires full vertical columns per box");
         Box xbx = mfi.nodaltilebox(0);
         Box ybx = mfi.nodaltilebox(1);
 
@@ -381,16 +388,21 @@ convert_wrfbdy_data (const int itime,
             bdy_r_tmp(i,j,k) = -xmu / ( dpht * rdnw_arr(0,0,k) );
         });
 
-        // Interpolate in height
+        // Interpolate in height (including thermodynamically consistent dry-density remapping)
+        const Real RdoCp_interp = RdoCp;
         ParallelFor(bx_t, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
             if (mask_c_arr(i,j,k)) {
-                int kstart, kend;
-                Real z_dst, z_hi_src, z_lo_src;
+                int kstart, kend = klo;
+                Real z_dst, z_hi_src = zero, z_lo_src;
 
-                kstart   = k - amrex::min(5,k);
+                kstart   = k - amrex::min(5, k - klo);
                 z_dst    = bdy_c_z_dst(i,j,k);
                 z_lo_src = bdy_c_z_src(i,j,kstart);
+                if (z_dst < z_lo_src && kstart > klo) {
+                    kstart   = klo;
+                    z_lo_src = bdy_c_z_src(i,j,klo);
+                }
 
                 bool found = false;
                 for (int lk(kstart+1); lk<=khi; ++lk) {
@@ -408,12 +420,26 @@ convert_wrfbdy_data (const int itime,
                     Real dz_rat = (z_dst - z_lo_src) / (z_hi_src - z_lo_src);
                     bdy_t_int(i,j,k)  = (  bdy_t_tmp(i,j,kend) -  bdy_t_tmp(i,j,kstart) ) * dz_rat +  bdy_t_tmp(i,j,kstart);
                     bdy_qv_int(i,j,k) = ( bdy_qv_tmp(i,j,kend) - bdy_qv_tmp(i,j,kstart) ) * dz_rat + bdy_qv_tmp(i,j,kstart);
+
+                    Real P_lo_src = getPgivenRTh(bdy_r_tmp(i,j,kstart) * bdy_t_tmp(i,j,kstart), bdy_qv_tmp(i,j,kstart));
+                    Real P_hi_src = getPgivenRTh(bdy_r_tmp(i,j,kend)   * bdy_t_tmp(i,j,kend),   bdy_qv_tmp(i,j,kend));
+                    Real P_dst    = std::exp((one - dz_rat) * std::log(P_lo_src) + dz_rat * std::log(P_hi_src));
+                    bdy_r_int(i,j,k) = getRhogivenThetaPress(bdy_t_int(i,j,k), P_dst, RdoCp_interp, bdy_qv_int(i,j,k));
                 } else {
-                    bdy_t_int(i,j,k)  =  bdy_t_tmp(i,j,k);
-                    bdy_qv_int(i,j,k) = bdy_qv_tmp(i,j,k);
+                    int kref = (z_dst < bdy_c_z_src(i,j,klo)) ? klo : khi;
+                    bdy_t_int(i,j,k)  =  bdy_t_tmp(i,j,kref);
+                    bdy_qv_int(i,j,k) = bdy_qv_tmp(i,j,kref);
+
+                    Real P_ref       = getPgivenRTh(bdy_r_tmp(i,j,kref) * bdy_t_tmp(i,j,kref), bdy_qv_tmp(i,j,kref));
+                    Real rho_tot_ref = bdy_r_tmp(i,j,kref) * (one + bdy_qv_tmp(i,j,kref));
+                    Real dz_extrap   = z_dst - bdy_c_z_src(i,j,kref);
+                    Real inv_H       = rho_tot_ref * CONST_GRAV / P_ref;
+                    Real fac         = one - RdoCp_interp * dz_extrap * inv_H;
+                    Real P_dst       = (fac > Real(1.0e-6))
+                        ? P_ref * std::pow(fac, one / RdoCp_interp)
+                        : P_ref * std::exp(-dz_extrap * inv_H);
+                    bdy_r_int(i,j,k) = getRhogivenThetaPress(bdy_t_int(i,j,k), P_dst, RdoCp_interp, bdy_qv_int(i,j,k));
                 }
-                // NOTE: always copy rho for rebalance
-                bdy_r_int(i,j,k)  =  bdy_r_tmp(i,j,k);
             }
         });
 
@@ -491,6 +517,9 @@ convert_wrfbdy_data (const int itime,
         ParallelFor(bx_t_slab,
         [=,RdoCp_d=RdoCp] AMREX_GPU_DEVICE (int i, int j, int /*k*/) noexcept
         {
+            if (!mask_c_arr(i,j,klo)) {
+                return;
+            }
             // integrate from surface to domain top
             Real dz, F, C;
             Real rho_tot_hi, rho_tot_lo;
@@ -555,6 +584,21 @@ convert_wrfbdy_data (const int itime,
                                       ParallelContext::CommunicatorAll());
         bdy_data[itime][ivar].template  copy<RunOn::Device>(bdy_data_int[ivar],0,0,1);
     }
+    amrex::Gpu::streamSynchronize();
+
+    // Verify every converted boundary-density entry is finite and strictly positive.
+    // bdy_data resides in The_Pinned_Arena() on GPU builds and host memory on CPU builds.
+    const Real* rptr = bdy_data[itime][WRFBdyVars::R].dataPtr();
+    const Long  npts = bdy_data[itime][WRFBdyVars::R].box().numPts();
+    bool all_rho_valid = true;
+    for (Long idx = 0; idx < npts; ++idx) {
+        if (!(std::isfinite(rptr[idx]) && rptr[idx] > zero)) {
+            all_rho_valid = false;
+            break;
+        }
+    }
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(all_rho_valid,
+        "convert_wrfbdy_data produced non-positive or non-finite boundary density WRFBdyVars::R");
 }
 
 void
@@ -670,6 +714,12 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
     }
     ParallelDescriptor::Bcast(&width,1,ioproc);
 
+    // Ensure fixed WRFBdyVars::NumTypes layout even when do_tendency rereads itime-1
+    bdy_data_xlo[itime].clear(); bdy_data_xlo[itime].resize(WRFBdyVars::NumTypes);
+    bdy_data_xhi[itime].clear(); bdy_data_xhi[itime].resize(WRFBdyVars::NumTypes);
+    bdy_data_ylo[itime].clear(); bdy_data_ylo[itime].resize(WRFBdyVars::NumTypes);
+    bdy_data_yhi[itime].clear(); bdy_data_yhi[itime].resize(WRFBdyVars::NumTypes);
+
     // This loops over every variable on every face, so nvars should be 4 * number of "ivartype" below
     for (int iv = 0; iv < nvars; iv++)
     {
@@ -737,19 +787,19 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
             Box xlo_line(IntVect(lo[0], lo[1], 0), IntVect(lo[0]+real_width-1, hi[1], 0));
 
             if        (bdyVarType == WRFBdyVars::U) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_x_stag, 1, Arena_Used));  // U
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_x_stag, 1, Arena_Used);  // U
             } else if (bdyVarType == WRFBdyVars::V) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_y_stag, 1, Arena_Used));  // V
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_y_stag, 1, Arena_Used);  // V
             } else if (bdyVarType == WRFBdyVars::T) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_no_stag, 1, Arena_Used)); // T
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_no_stag, 1, Arena_Used); // T
             } else if (bdyVarType == WRFBdyVars::QV) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_no_stag, 1, Arena_Used)); // QV
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_no_stag, 1, Arena_Used); // QV
             } else if (bdyVarType == WRFBdyVars::R) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_no_stag, 1, Arena_Used)); // R
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_no_stag, 1, Arena_Used); // R
             } else if (bdyVarType == WRFBdyVars::PH) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_plane_z_stag, 1, Arena_Used));  // PH
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_plane_z_stag, 1, Arena_Used);  // PH
             } else if (bdyVarType == WRFBdyVars::MU || bdyVarType == WRFBdyVars::PC) {
-                bdy_data_xlo[itime].push_back(FArrayBox(xlo_line, 1, Arena_Used));          // MU/PC
+                bdy_data_xlo[itime][bdyVarType].resize(xlo_line, 1, Arena_Used);          // MU/PC
             }
 
         } else if (bdyType == WRFBdyTypes::x_hi) {
@@ -769,19 +819,19 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
             Box xhi_line(IntVect(hi[0]-real_width+1, lo[1], 0), IntVect(hi[0], hi[1], 0));
 
             if        (bdyVarType == WRFBdyVars::U) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_x_stag, 1, Arena_Used));  // U
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_x_stag, 1, Arena_Used);  // U
             } else if (bdyVarType == WRFBdyVars::V) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_y_stag, 1, Arena_Used));  // V
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_y_stag, 1, Arena_Used);  // V
             } else if (bdyVarType == WRFBdyVars::T) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_no_stag, 1, Arena_Used)); // T
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_no_stag, 1, Arena_Used); // T
             } else if (bdyVarType == WRFBdyVars::QV) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_no_stag, 1, Arena_Used)); // QV
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_no_stag, 1, Arena_Used); // QV
             } else if (bdyVarType == WRFBdyVars::R) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_no_stag, 1, Arena_Used)); // R
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_no_stag, 1, Arena_Used); // R
             } else if (bdyVarType == WRFBdyVars::PH) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_plane_z_stag, 1, Arena_Used));  // PH
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_plane_z_stag, 1, Arena_Used);  // PH
             } else if (bdyVarType == WRFBdyVars::MU || bdyVarType == WRFBdyVars::PC) {
-                bdy_data_xhi[itime].push_back(FArrayBox(xhi_line, 1, Arena_Used));          // MU/PC
+                bdy_data_xhi[itime][bdyVarType].resize(xhi_line, 1, Arena_Used);          // MU/PC
             }
 
         } else if (bdyType == WRFBdyTypes::y_lo) {
@@ -801,19 +851,19 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
             Box ylo_line(IntVect(lo[0], lo[1], 0), IntVect(hi[0], lo[1]+real_width-1, 0));
 
             if        (bdyVarType == WRFBdyVars::U) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_x_stag, 1, Arena_Used));  // U
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_x_stag, 1, Arena_Used);  // U
             } else if (bdyVarType == WRFBdyVars::V) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_y_stag, 1, Arena_Used));  // V
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_y_stag, 1, Arena_Used);  // V
             } else if (bdyVarType == WRFBdyVars::T) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_no_stag, 1, Arena_Used)); // T
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_no_stag, 1, Arena_Used); // T
             } else if (bdyVarType == WRFBdyVars::QV) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_no_stag, 1, Arena_Used)); // QV
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_no_stag, 1, Arena_Used); // QV
             } else if (bdyVarType == WRFBdyVars::R) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_no_stag, 1, Arena_Used)); // R
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_no_stag, 1, Arena_Used); // R
             } else if (bdyVarType == WRFBdyVars::PH) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_plane_z_stag, 1, Arena_Used));  // PH
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_plane_z_stag, 1, Arena_Used);  // PH
             } else if (bdyVarType == WRFBdyVars::MU || bdyVarType == WRFBdyVars::PC) {
-                bdy_data_ylo[itime].push_back(FArrayBox(ylo_line, 1, Arena_Used));          // MU/PC
+                bdy_data_ylo[itime][bdyVarType].resize(ylo_line, 1, Arena_Used);          // MU/PC
             }
 
         } else if (bdyType == WRFBdyTypes::y_hi) {
@@ -833,19 +883,19 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
             Box yhi_line(IntVect(lo[0], hi[1]-real_width+1, 0), IntVect(hi[0], hi[1], 0));
 
             if        (bdyVarType == WRFBdyVars::U) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_x_stag, 1, Arena_Used));  // U
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_x_stag, 1, Arena_Used);  // U
             } else if (bdyVarType == WRFBdyVars::V) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_y_stag, 1, Arena_Used));  // V
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_y_stag, 1, Arena_Used);  // V
             } else if (bdyVarType == WRFBdyVars::T) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_no_stag, 1, Arena_Used)); // T
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_no_stag, 1, Arena_Used); // T
             } else if (bdyVarType == WRFBdyVars::QV) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_no_stag, 1, Arena_Used)); // QV
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_no_stag, 1, Arena_Used); // QV
             } else if (bdyVarType == WRFBdyVars::R) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_no_stag, 1, Arena_Used)); // R
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_no_stag, 1, Arena_Used); // R
             } else if (bdyVarType == WRFBdyVars::PH) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_plane_z_stag, 1, Arena_Used));  // PH
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_plane_z_stag, 1, Arena_Used);  // PH
             } else if (bdyVarType == WRFBdyVars::MU || bdyVarType == WRFBdyVars::PC) {
-                bdy_data_yhi[itime].push_back(FArrayBox(yhi_line, 1, Arena_Used));          // MU/PC
+                bdy_data_yhi[itime][bdyVarType].resize(yhi_line, 1, Arena_Used);          // MU/PC
             }
         }
 

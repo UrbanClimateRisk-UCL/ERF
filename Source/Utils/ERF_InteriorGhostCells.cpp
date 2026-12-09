@@ -174,7 +174,9 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                                     Vector<Vector<FArrayBox>>& bdy_data_yhi,
                                     std::unique_ptr<ReadBndryPlanes>& m_r2d,
                                     const Real& c_p,
-                                    const Real& rdOcp)
+                                    const Real& rdOcp,
+                                    const bool nudge_rho,
+                                    MultiFab* cc_src_ptr)
 {
     BL_PROFILE_REGION("realbdy_compute_interior_ghost_RHS()");
 
@@ -228,6 +230,14 @@ realbdy_compute_interior_ghost_rhs (const double& time,
     FArrayBox U_xlo, U_xhi, U_ylo, U_yhi;
     FArrayBox V_xlo, V_xhi, V_ylo, V_yhi;
     FArrayBox T_xlo, T_xhi, T_ylo, T_yhi;
+    FArrayBox R_xlo, R_xhi, R_ylo, R_yhi;
+
+    const bool do_nudge_rho = nudge_rho &&
+        realbdy_has_rho_data(n_time, n_time_p1,
+                             bdy_data_xlo, bdy_data_xhi,
+                             bdy_data_ylo, bdy_data_yhi, m_r2d);
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!nudge_rho || do_nudge_rho,
+        "erf.real_bdy_nudge_rho=true requested, but WRFBdyVars::R is unavailable in boundary data");
 
     // Variable index map (WRFBdyVars -> Vars)
     Vector<int> var_map  = {Vars::xvel,    Vars::yvel,    Vars::cons   };
@@ -274,6 +284,10 @@ realbdy_compute_interior_ghost_rhs (const double& time,
         } else if (ivar  == ivarT){
             T_xlo.resize(bx_xlo,1,The_Async_Arena()); T_xhi.resize(bx_xhi,1,The_Async_Arena());
             T_ylo.resize(bx_ylo,1,The_Async_Arena()); T_yhi.resize(bx_yhi,1,The_Async_Arena());
+            if (do_nudge_rho) {
+                R_xlo.resize(bx_xlo,1,The_Async_Arena()); R_xhi.resize(bx_xhi,1,The_Async_Arena());
+                R_ylo.resize(bx_ylo,1,The_Async_Arena()); R_yhi.resize(bx_yhi,1,The_Async_Arena());
+            }
         } else {
             continue;
         }
@@ -285,6 +299,71 @@ realbdy_compute_interior_ghost_rhs (const double& time,
     //       these operations be LOCAL. So we have allocated
     //       enough space to do global operations (1 rank) but
     //       will fill a subset of that data that the rank owns.
+
+    // Populate dry-density (WRFBdyVars::R) boundary FABs before T so (Rho, RhoTheta)
+    // relax jointly toward the hydrostatically balanced (R_bdy, R_bdy * T_bdy) state.
+    //==========================================================
+    if (do_nudge_rho) {
+        Box domain   = geom.Domain();
+        auto ixtype  = S_cur_data[Vars::cons].boxArray().ixType();
+        domain.convert(ixtype);
+        const auto& dom_lo = lbound(domain);
+        const auto& dom_hi = ubound(domain);
+
+        const auto& rdatxlo_n   = bdy_data_xlo[n_time   ][WRFBdyVars::R].const_array();
+        const auto& rdatxlo_np1 = bdy_data_xlo[n_time_p1][WRFBdyVars::R].const_array();
+        const auto& rdatxhi_n   = bdy_data_xhi[n_time   ][WRFBdyVars::R].const_array();
+        const auto& rdatxhi_np1 = bdy_data_xhi[n_time_p1][WRFBdyVars::R].const_array();
+        const auto& rdatylo_n   = bdy_data_ylo[n_time   ][WRFBdyVars::R].const_array();
+        const auto& rdatylo_np1 = bdy_data_ylo[n_time_p1][WRFBdyVars::R].const_array();
+        const auto& rdatyhi_n   = bdy_data_yhi[n_time   ][WRFBdyVars::R].const_array();
+        const auto& rdatyhi_np1 = bdy_data_yhi[n_time_p1][WRFBdyVars::R].const_array();
+
+        Array4<Real> arr_rxlo = R_xlo.array(); Array4<Real> arr_rxhi = R_xhi.array();
+        Array4<Real> arr_rylo = R_ylo.array(); Array4<Real> arr_ryhi = R_yhi.array();
+        int offset = width - 1;
+
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+        for (MFIter mfi(S_cur_data[Vars::cons],TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            IntVect ng_vect(0);
+            Box gtbx = grow(mfi.tilebox(ixtype.toIntVect()),ng_vect);
+            Box tbx_xlo, tbx_xhi, tbx_ylo, tbx_yhi;
+            realbdy_interior_bxs_xy(gtbx, domain, width,
+                                    tbx_xlo, tbx_xhi,
+                                    tbx_ylo, tbx_yhi,
+                                    ng_vect, true);
+
+            ParallelFor(tbx_xlo, tbx_xhi,
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                int ii = std::max(i , dom_lo.x); ii = std::min(ii, dom_lo.x+offset);
+                int jj = std::max(j , dom_lo.y); jj = std::min(jj, dom_hi.y);
+                arr_rxlo(i,j,k) = oma * rdatxlo_n(ii,jj,k,0) + alpha * rdatxlo_np1(ii,jj,k,0);
+            },
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                int ii = std::max(i , dom_hi.x-offset); ii = std::min(ii, dom_hi.x);
+                int jj = std::max(j , dom_lo.y);        jj = std::min(jj, dom_hi.y);
+                arr_rxhi(i,j,k) = oma * rdatxhi_n(ii,jj,k,0) + alpha * rdatxhi_np1(ii,jj,k,0);
+            });
+
+            ParallelFor(tbx_ylo, tbx_yhi,
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                int ii = std::max(i , dom_lo.x); ii = std::min(ii, dom_hi.x);
+                int jj = std::max(j , dom_lo.y); jj = std::min(jj, dom_lo.y+offset);
+                arr_rylo(i,j,k) = oma * rdatylo_n(ii,jj,k,0) + alpha * rdatylo_np1(ii,jj,k,0);
+            },
+            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                int ii = std::max(i , dom_lo.x);        ii = std::min(ii, dom_hi.x);
+                int jj = std::max(j , dom_hi.y-offset); jj = std::min(jj, dom_hi.y);
+                arr_ryhi(i,j,k) = oma * rdatyhi_n(ii,jj,k,0) + alpha * rdatyhi_np1(ii,jj,k,0);
+            });
+        } // mfi
+    } // do_nudge_rho
 
     // Populate FABs from bdy interpolation (primitive vars)
     //==========================================================
@@ -342,6 +421,10 @@ realbdy_compute_interior_ghost_rhs (const double& time,
 
             // Current density to convert to conserved vars
             Array4<Real> r_arr = S_cur_data[IntVars::cons].array(mfi);
+            Array4<const Real> rbdy_xlo = do_nudge_rho ? R_xlo.const_array() : Array4<const Real>{};
+            Array4<const Real> rbdy_xhi = do_nudge_rho ? R_xhi.const_array() : Array4<const Real>{};
+            Array4<const Real> rbdy_ylo = do_nudge_rho ? R_ylo.const_array() : Array4<const Real>{};
+            Array4<const Real> rbdy_yhi = do_nudge_rho ? R_yhi.const_array() : Array4<const Real>{};
 
             // Limiting offset
             int offset = width - 1;
@@ -359,7 +442,7 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                 } else if (ivar==ivarV) {
                     rho_interp = myhalf * ( r_arr(i  ,j-1,k) + r_arr(i,j,k) );
                 } else {
-                    rho_interp = r_arr(i,j,k);
+                    rho_interp = do_nudge_rho ? rbdy_xlo(i,j,k) : r_arr(i,j,k);
                 }
 
                 if (bdatxlo) {
@@ -382,7 +465,7 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                 } else if (ivar==ivarV) {
                     rho_interp = myhalf * ( r_arr(i  ,j-1,k) + r_arr(i,j,k) );
                 } else {
-                    rho_interp = r_arr(i,j,k);
+                    rho_interp = do_nudge_rho ? rbdy_xhi(i,j,k) : r_arr(i,j,k);
                 }
 
                 if (bdatxhi) {
@@ -407,7 +490,7 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                 } else if (ivar==ivarV) {
                     rho_interp = myhalf * ( r_arr(i  ,j-1,k) + r_arr(i,j,k) );
                 } else {
-                    rho_interp = r_arr(i,j,k);
+                    rho_interp = do_nudge_rho ? rbdy_ylo(i,j,k) : r_arr(i,j,k);
                 }
 
                 if (bdatylo) {
@@ -430,7 +513,7 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                 } else if (ivar==ivarV) {
                     rho_interp = myhalf * ( r_arr(i  ,j-1,k) + r_arr(i,j,k) );
                 } else {
-                    rho_interp = r_arr(i,j,k);
+                    rho_interp = do_nudge_rho ? rbdy_yhi(i,j,k) : r_arr(i,j,k);
                 }
 
                 if (bdatyhi) {
@@ -451,6 +534,18 @@ realbdy_compute_interior_ghost_rhs (const double& time,
     auto dx = geom.CellSizeArray();
     auto ProbLo = geom.ProbLoArray();
     auto ProbHi = geom.ProbHiArray();
+
+    // Record exact dry-density relaxation source S_rho on valid cells so all
+    // other conserved variables (momenta, moisture, scalars) receive consistent
+    // mass-source compensation phi * S_rho without spurious velocity/qv drift.
+    MultiFab S_rho_mf;
+    if (do_nudge_rho) {
+        static_assert(Rho_comp == 0, "S_rho_mf relies on Rho_comp == 0");
+        S_rho_mf.define(S_cur_data[IntVars::cons].boxArray(),
+                        S_cur_data[IntVars::cons].DistributionMap(),
+                        1, IntVect(1,1,1));
+        S_rho_mf.setVal(zero);
+    }
 
     for (int ivar(ivarU); ivar < BdyEnd; ivar++) {
         int ivar_idx = ivar_map[ivar];
@@ -499,8 +594,125 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                                        tbx_xlo , tbx_xhi , tbx_ylo , tbx_yhi ,
                                        arr_xlo , arr_xhi , arr_ylo , arr_yhi ,
                                        data_arr, rhs_arr , c_p, rdOcp);
+            if (ivar == ivarT && do_nudge_rho) {
+                Array4<Real> srho_arr = S_rho_mf.array(mfi);
+                realbdy_compute_relaxation(Rho_comp, 1,
+                                           width, dx, ProbLo, ProbHi, F1,
+                                           tbx_xlo , tbx_xhi , tbx_ylo , tbx_yhi ,
+                                           R_xlo.const_array(), R_xhi.const_array(),
+                                           R_ylo.const_array(), R_yhi.const_array(),
+                                           data_arr, srho_arr , c_p, rdOcp);
+            }
         } // mfi
     } // ivar
+
+    // Apply dry-density relaxation source to Rho_comp and compensate all other
+    // conserved quantities (except RhoTheta_comp, whose joint target R_bdy*T_bdy
+    // already accounts for S_rho) so pure density relaxation leaves u, v, w, qv,
+    // hydrometeors, KE, and scalars unperturbed.
+    if (do_nudge_rho) {
+        MultiFab::Add(S_rhs[IntVars::cons], S_rho_mf, 0, Rho_comp, 1, 0);
+        S_rho_mf.FillBoundary(geom.periodicity());
+
+        const Box dom_cc = geom.Domain();
+        const int xlo_face = dom_cc.smallEnd(0);
+        const int xhi_face = dom_cc.bigEnd(0) + 1;
+        const int ylo_face = dom_cc.smallEnd(1);
+        const int yhi_face = dom_cc.bigEnd(1) + 1;
+        const int klo_cc   = dom_cc.smallEnd(2);
+        const int khi_cc   = dom_cc.bigEnd(2);
+
+        if (cc_src_ptr != nullptr) {
+            const int ncomp_cc = std::min(cc_src_ptr->nComp(), S_cur_data[IntVars::cons].nComp());
+            if (ncomp_cc > RhoKE_comp) {
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+                for (MFIter mfi(S_cur_data[IntVars::cons], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                    const Box tbx = mfi.tilebox();
+                    Array4<const Real> cons_arr = S_cur_data[IntVars::cons].const_array(mfi);
+                    Array4<const Real> srho_arr = S_rho_mf.const_array(mfi);
+                    Array4<      Real> src_arr  = cc_src_ptr->array(mfi);
+                    ParallelFor(tbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                        const Real srho = srho_arr(i,j,k);
+                        if (srho != zero) {
+                            const Real inv_rho = one / cons_arr(i,j,k,Rho_comp);
+                            for (int n = RhoKE_comp; n < ncomp_cc; ++n) {
+                                src_arr(i,j,k,n) += cons_arr(i,j,k,n) * inv_rho * srho;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+        for (MFIter mfi(S_rhs[IntVars::xmom], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box tbx = mfi.tilebox();
+            Array4<const Real> cons_arr = S_cur_data[IntVars::cons].const_array(mfi);
+            Array4<const Real> srho_arr = S_rho_mf.const_array(mfi);
+            Array4<const Real> xmom_arr = S_cur_data[IntVars::xmom].const_array(mfi);
+            Array4<      Real> rhs_xmom = S_rhs[IntVars::xmom].array(mfi);
+            ParallelFor(tbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                if (i <= xlo_face || i >= xhi_face) {
+                    return;
+                }
+                const Real srho_u = myhalf * (srho_arr(i-1,j,k) + srho_arr(i,j,k));
+                if (srho_u != zero) {
+                    const Real rho_u = myhalf * (cons_arr(i-1,j,k,Rho_comp) + cons_arr(i,j,k,Rho_comp));
+                    rhs_xmom(i,j,k) += (xmom_arr(i,j,k) / rho_u) * srho_u;
+                }
+            });
+        }
+
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+        for (MFIter mfi(S_rhs[IntVars::ymom], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box tby = mfi.tilebox();
+            Array4<const Real> cons_arr = S_cur_data[IntVars::cons].const_array(mfi);
+            Array4<const Real> srho_arr = S_rho_mf.const_array(mfi);
+            Array4<const Real> ymom_arr = S_cur_data[IntVars::ymom].const_array(mfi);
+            Array4<      Real> rhs_ymom = S_rhs[IntVars::ymom].array(mfi);
+            ParallelFor(tby, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                if (j <= ylo_face || j >= yhi_face) {
+                    return;
+                }
+                const Real srho_v = myhalf * (srho_arr(i,j-1,k) + srho_arr(i,j,k));
+                if (srho_v != zero) {
+                    const Real rho_v = myhalf * (cons_arr(i,j-1,k,Rho_comp) + cons_arr(i,j,k,Rho_comp));
+                    rhs_ymom(i,j,k) += (ymom_arr(i,j,k) / rho_v) * srho_v;
+                }
+            });
+        }
+
+#ifdef _OPENMP
+#pragma omp parallel if (Gpu::notInLaunchRegion())
+#endif
+        for (MFIter mfi(S_rhs[IntVars::zmom], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box tbz = mfi.tilebox();
+            Array4<const Real> cons_arr = S_cur_data[IntVars::cons].const_array(mfi);
+            Array4<const Real> srho_arr = S_rho_mf.const_array(mfi);
+            Array4<const Real> zmom_arr = S_cur_data[IntVars::zmom].const_array(mfi);
+            Array4<      Real> rhs_zmom = S_rhs[IntVars::zmom].array(mfi);
+            ParallelFor(tbz, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                Real srho_w;
+                if (k == klo_cc) {
+                    srho_w = srho_arr(i,j,klo_cc);
+                } else if (k == khi_cc + 1) {
+                    srho_w = srho_arr(i,j,khi_cc);
+                } else {
+                    srho_w = myhalf * (srho_arr(i,j,k-1) + srho_arr(i,j,k));
+                }
+                if (srho_w != zero) {
+                    const Real rho_w = myhalf * (cons_arr(i,j,k-1,Rho_comp) + cons_arr(i,j,k,Rho_comp));
+                    rhs_zmom(i,j,k) += (zmom_arr(i,j,k) / rho_w) * srho_w;
+                }
+            });
+        }
+    }
 
     // Set normal velocity RHS at the boundary
     //==========================================================
@@ -512,6 +724,21 @@ realbdy_compute_interior_ghost_rhs (const double& time,
     int ihi = domainx.bigEnd(0);
     int jlo = domainy.smallEnd(1);
     int jhi = domainy.bigEnd(1);
+
+    Array4<const Real> rdatxlo_n, rdatxlo_np1;
+    Array4<const Real> rdatxhi_n, rdatxhi_np1;
+    Array4<const Real> rdatylo_n, rdatylo_np1;
+    Array4<const Real> rdatyhi_n, rdatyhi_np1;
+    if (do_nudge_rho) {
+        rdatxlo_n   = bdy_data_xlo[n_time   ][WRFBdyVars::R].const_array();
+        rdatxlo_np1 = bdy_data_xlo[n_time_p1][WRFBdyVars::R].const_array();
+        rdatxhi_n   = bdy_data_xhi[n_time   ][WRFBdyVars::R].const_array();
+        rdatxhi_np1 = bdy_data_xhi[n_time_p1][WRFBdyVars::R].const_array();
+        rdatylo_n   = bdy_data_ylo[n_time   ][WRFBdyVars::R].const_array();
+        rdatylo_np1 = bdy_data_ylo[n_time_p1][WRFBdyVars::R].const_array();
+        rdatyhi_n   = bdy_data_yhi[n_time   ][WRFBdyVars::R].const_array();
+        rdatyhi_np1 = bdy_data_yhi[n_time_p1][WRFBdyVars::R].const_array();
+    }
 
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
@@ -557,7 +784,9 @@ realbdy_compute_interior_ghost_rhs (const double& time,
         ParallelFor(tbx_lo, tbx_hi,
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
-            Real rho_tend = rhs_cons(i,j,k);
+            Real rho_tend = do_nudge_rho
+                ? Real(0.5) * (rhs_cons(i,j,k) + (rdatxlo_np1(i,j,k,0) - rdatxlo_n(i,j,k,0)) / dT)
+                : rhs_cons(i,j,k);
             Real rho_val  = Real(0.5) * (cons_arr(i,j,k) + cons_arr(i-1,j,k));
             Real u_tend, u_val;
             if (btenxlo) {
@@ -567,11 +796,13 @@ realbdy_compute_interior_ghost_rhs (const double& time,
                 u_tend   = (bdatxlo_np1(i,j,k) - bdatxlo_n(i,j,k)) / dT;
                 u_val    = oma * bdatxlo_n(i,j,k) + alpha * bdatxlo_np1(i,j,k);
             }
-                rhs_xmom(i,j,k) = rho_val * u_tend + u_val * rho_tend;
-            },
+            rhs_xmom(i,j,k) = rho_val * u_tend + u_val * rho_tend;
+        },
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
-            Real rho_tend = rhs_cons(i,j,k);
+            Real rho_tend = do_nudge_rho
+                ? Real(0.5) * (rhs_cons(i-1,j,k) + (rdatxhi_np1(i-1,j,k,0) - rdatxhi_n(i-1,j,k,0)) / dT)
+                : rhs_cons(i,j,k);
             Real rho_val  = Real(0.5) * (cons_arr(i,j,k) + cons_arr(i-1,j,k));
             Real u_tend, u_val;
             if (btenxhi) {
@@ -587,7 +818,9 @@ realbdy_compute_interior_ghost_rhs (const double& time,
         ParallelFor(tby_lo, tby_hi,
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
-            Real rho_tend = rhs_cons(i,j,k);
+            Real rho_tend = do_nudge_rho
+                ? Real(0.5) * (rhs_cons(i,j,k) + (rdatylo_np1(i,j,k,0) - rdatylo_n(i,j,k,0)) / dT)
+                : rhs_cons(i,j,k);
             Real rho_val  = Real(0.5) * (cons_arr(i,j,k) + cons_arr(i,j-1,k));
             Real v_tend, v_val;
             if (btenylo) {
@@ -601,7 +834,9 @@ realbdy_compute_interior_ghost_rhs (const double& time,
         },
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
-            Real rho_tend = rhs_cons(i,j,k);
+            Real rho_tend = do_nudge_rho
+                ? Real(0.5) * (rhs_cons(i,j-1,k) + (rdatyhi_np1(i,j-1,k,0) - rdatyhi_n(i,j-1,k,0)) / dT)
+                : rhs_cons(i,j,k);
             Real rho_val  = Real(0.5) * (cons_arr(i,j,k) + cons_arr(i,j-1,k));
             Real v_tend, v_val;
             if (btenyhi) {

@@ -54,6 +54,7 @@ void add_moist_nudging_terms (const MultiFab& S_data,
     // Temporary MF so we can nudge qv + qc to the bdy data
     MultiFab S_tmp(S_data.boxArray(), S_data.DistributionMap(), S_data.nComp(), ng);
     MultiFab::Copy(S_tmp, S_data, Rho_comp, Rho_comp, 1, ng);
+    MultiFab::Copy(S_tmp, S_data, RhoTheta_comp, RhoTheta_comp, 1, ng);
 
     AMREX_ALWAYS_ASSERT((bdy_moist_nudge_type == 0) || (bdy_moist_nudge_type == 1) || (bdy_moist_nudge_type == 2) );
 
@@ -83,9 +84,9 @@ void add_moist_nudging_terms (const MultiFab& S_data,
        // and also nudge qc (and qi) to 0.   The removal of qc (and qi) is treated
        // as if it is converted into qv to generate a source term for (rho theta),
        // but qv itself is not increased by the change in qc (and qi).
-        MultiFab::Copy(S_tmp, S_data, RhoQ1_comp, RhoQ1_comp, 2, ng);
-        if (S_data.nComp() > RhoQ6_comp) {
-            MultiFab::Copy(S_tmp, S_data, RhoQ3_comp, RhoQ3_comp, 1, ng);
+        const int n_moist_copy = std::min(n_qstate, S_data.nComp() - RhoQ1_comp);
+        if (n_moist_copy > 0) {
+            MultiFab::Copy(S_tmp, S_data, RhoQ1_comp, RhoQ1_comp, n_moist_copy, ng);
         }
 
     }
