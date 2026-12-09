@@ -1120,7 +1120,8 @@ ERF::InitData_post ()
     for (int lev = 1; lev <= finest_level; ++lev)
     {
         // When a fine level has no native nc_init_file, inherit the coarse coastal
-        // landmask before Interp2DArrays so water SST checks and SurfaceLayer see water.
+        // landmask (including coarse-fine and physical-boundary ghosts) before
+        // Interp2DArrays so water SST checks and SurfaceLayer see water everywhere.
         if (nc_init_file[lev].empty() &&
             !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
             !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
@@ -1135,18 +1136,33 @@ ERF::InitData_post ()
                     dst(i, j, k) = static_cast<Real>(src(i, j, k));
                 });
             }
+            crse_lm.FillBoundary(geom[lev-1].periodicity());
             MultiFab fine_lm(ba2d[lev], dmap[lev], 1, ngv_f);
+            fine_lm.setVal(static_cast<Real>(solverChoice.is_land[lev]));
             InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
                                   crse_lm, 0, 0, 1,
                                   geom[lev-1], geom[lev],
                                   refRatio(lev-1), &pc_interp,
                                   domain_bcs_type, BCVars::cons_bc);
+            fine_lm.FillBoundary(geom[lev].periodicity());
+            const Box dom2d = amrex::makeSlab(geom[lev].Domain(), 2, 0);
+            const auto is_per = geom[lev].isPeriodic();
             for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& gbx = mfi.growntilebox();
                 const Box& vbx = mfi.validbox();
+                const int v_ilo = vbx.smallEnd(0), v_ihi = vbx.bigEnd(0);
+                const int v_jlo = vbx.smallEnd(1), v_jhi = vbx.bigEnd(1);
+                const int d_ilo = dom2d.smallEnd(0), d_ihi = dom2d.bigEnd(0);
+                const int d_jlo = dom2d.smallEnd(1), d_jhi = dom2d.bigEnd(1);
+                const bool px = is_per[0], py = is_per[1];
                 const auto src = fine_lm.const_array(mfi);
                 const auto dst = lmask_lev[lev][0]->array(mfi);
-                ParallelFor(vbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                    dst(i, j, k) = (src(i, j, k) > Real(0.5)) ? 1 : 0;
+                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    const bool ox = (!px && (i < d_ilo || i > d_ihi));
+                    const bool oy = (!py && (j < d_jlo || j > d_jhi));
+                    const int ii = ox ? amrex::min(amrex::max(i, v_ilo), v_ihi) : i;
+                    const int jj = oy ? amrex::min(amrex::max(j, v_jlo), v_jhi) : j;
+                    dst(i, j, k) = (src(ii, jj, k) > Real(0.5)) ? 1 : 0;
                 });
             }
             lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
