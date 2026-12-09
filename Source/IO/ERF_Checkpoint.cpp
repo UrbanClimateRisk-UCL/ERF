@@ -592,18 +592,18 @@ ERF::ReadCheckpointFile ()
         if (amrex::FileExists(MetaFileName)) {
             Vector<char> metaCharPtr;
             ParallelDescriptor::ReadAndBcastFile(MetaFileName, metaCharPtr);
-            std::istringstream mis(std::string(metaCharPtr.dataPtr()));
+            std::istringstream meta_is(std::string(metaCharPtr.dataPtr()));
             std::string key;
             int schema_ver = -1;
             double saved_start_time = -1.0;
             int saved_sst_kelvin = 0;
             bool has_schema = false, has_start = false, has_sst_k = false;
-            while (mis >> key) {
-                if (key == "schema_version" && (mis >> schema_ver)) {
+            while (meta_is >> key) {
+                if (key == "schema_version" && (meta_is >> schema_ver)) {
                     has_schema = true;
-                } else if (key == "start_time" && (mis >> saved_start_time)) {
+                } else if (key == "start_time" && (meta_is >> saved_start_time)) {
                     has_start = true;
-                } else if (key == "sst_is_physical_kelvin" && (mis >> saved_sst_kelvin)) {
+                } else if (key == "sst_is_physical_kelvin" && (meta_is >> saved_sst_kelvin)) {
                     has_sst_k = true;
                 }
             }
