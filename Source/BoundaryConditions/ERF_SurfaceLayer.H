@@ -347,6 +347,7 @@ public:
           m_sst_lev.resize(nlevs);
           m_tsk_lev.resize(nlevs);
           m_lmask_lev.resize(nlevs);
+          m_has_sst_data.resize(nlevs, false);
 
           // Size the MOST params for all levels
           z_0.resize(nlevs);
@@ -355,6 +356,7 @@ public:
           t_star.resize(nlevs);
           q_star.resize(nlevs);
           t_surf.resize(nlevs);
+          t_surf_phys.resize(nlevs);
           q_surf.resize(nlevs);
           surface_diagnostic_source.resize(nlevs);
           olen.resize(nlevs);
@@ -497,6 +499,9 @@ public:
       t_surf[lev] = std::make_unique<amrex::MultiFab>(ba_flux, dm, ncomp, ng);
       t_surf[lev]->setVal(default_land_surf_temp);
 
+      t_surf_phys[lev] = std::make_unique<amrex::MultiFab>(ba_flux, dm, ncomp, ng);
+      t_surf_phys[lev]->setVal(default_land_surf_temp);
+
       q_surf[lev] = std::make_unique<amrex::MultiFab>(ba_flux, dm, ncomp, ng);
       q_surf[lev]->setVal(default_land_surf_moist);
 
@@ -504,9 +509,14 @@ public:
       surface_diagnostic_source[lev]->setVal(
           surface_diagnostics::to_plot_value(surface_diagnostics::SurfaceDiagnosticSource::Missing));
 
-      // TODO: Do we want an enum struct for indexing?
+      // Explicit SST availability flag (independent of whether record 0 is resident)
+      bool has_any_sst = false;
+      for (const auto* p : m_sst_lev[lev]) {
+          if (p != nullptr) { has_any_sst = true; break; }
+      }
+      m_has_sst_data[lev] = has_any_sst || m_sst_is_physical_kelvin;
 
-      bool use_sst = (!m_sst_lev[lev].empty() && m_sst_lev[lev][0]);
+      bool use_sst = m_has_sst_data[lev];
       bool use_tsk = (!m_tsk_lev[lev].empty() && m_tsk_lev[lev][0]);
       if (use_sst || use_tsk || m_has_lsm_tsurf) {
           // Valid SST, TSK or LSM data; t_surf set before computing fluxes (avoids
@@ -519,10 +529,9 @@ public:
           if (m_has_ocean_lsm_tsurf) {
               amrex::Print() << "(OceanSurf: t_surf)" << std::endl;
           } else {
-              // NOTE: SST from the LOW file populates TSK in update_sst_tsk.
-              //       So if we have TSK, it contains everything and has been
-              //       sanity checked for valid SST values.
-              if (use_tsk) { m_ignore_sst = true; }
+              // When physical-Kelvin wrflow SST is active, keep linear SST
+              // interpolation over water enabled even when TSK is present.
+              if (use_tsk && !m_sst_is_physical_kelvin) { m_ignore_sst = true; }
               if (use_tsk) {
                   amrex::Print() << "(land: TSK, ";
               } else {
@@ -532,7 +541,7 @@ public:
                   amrex::Print() << "sea: TSK)" << std::endl;
               } else {
                   amrex::Print() << "sea: SST)" << std::endl;
-                  AMREX_ALWAYS_ASSERT(m_sst_lev[lev][0]);
+                  AMREX_ALWAYS_ASSERT(has_any_sst);
               }
           }
       }
@@ -609,7 +618,9 @@ public:
                                           amrex::MultiFab& cons_in);
 
   void fill_tsurf_with_sst_and_tsk (const int& lev,
-                                    const double& time);
+                                    const double& time,
+                                    const amrex::MultiFab& cons_in,
+                                    const std::unique_ptr<amrex::MultiFab>& z_phys_nd);
 
   void fill_qsurf_with_qsat (const int& lev,
                              const amrex::MultiFab& cons_in,
@@ -681,7 +692,22 @@ public:
   }
 
   amrex::MultiFab* get_t_surf (const int& lev) { return t_surf[lev].get(); }
-  void set_t_surf(const int& lev, const amrex::Real tsurf) { t_surf[lev]->setVal(tsurf); }
+  amrex::MultiFab* get_t_surf_phys (const int& lev) {
+      return (m_sst_is_physical_kelvin && t_surf_phys[lev]) ? t_surf_phys[lev].get() : t_surf[lev].get();
+  }
+  void set_t_surf(const int& lev, const amrex::Real tsurf) {
+      t_surf[lev]->setVal(tsurf);
+      if (t_surf_phys[lev]) { t_surf_phys[lev]->setVal(tsurf); }
+  }
+
+  void set_wrflow_options (bool sst_is_physical_kelvin,
+                           bool fail_on_forcing_exhaustion,
+                           amrex::Real rdOcp)
+  {
+      m_sst_is_physical_kelvin     = sst_is_physical_kelvin;
+      m_fail_on_forcing_exhaustion = fail_on_forcing_exhaustion;
+      m_rdOcp                      = rdOcp;
+  }
 
   amrex::MultiFab* get_q_surf (const int& lev) { return q_surf[lev].get(); }
   void set_q_surf(const int& lev, const amrex::Real qsurf) { q_surf[lev]->setVal(qsurf); }
@@ -717,7 +743,15 @@ public:
   }
 
   void update_sst_ptr(const int lev, const int itime, amrex::MultiFab* sst_ptr) {
-      m_sst_lev[lev][itime] = sst_ptr;
+      if (lev < static_cast<int>(m_sst_lev.size())) {
+          if (itime >= static_cast<int>(m_sst_lev[lev].size())) {
+              m_sst_lev[lev].resize(itime + 1, nullptr);
+          }
+          m_sst_lev[lev][itime] = sst_ptr;
+          if (sst_ptr != nullptr && lev < static_cast<int>(m_has_sst_data.size())) {
+              m_has_sst_data[lev] = true;
+          }
+      }
   }
 
   void update_tsk_ptr(const int lev, const int itime, amrex::MultiFab* tsk_ptr) {
@@ -819,6 +853,10 @@ private:
   amrex::Real m_Cq = zero;
 
   bool m_ignore_sst = false;
+  bool m_sst_is_physical_kelvin = false;
+  bool m_fail_on_forcing_exhaustion = false;
+  amrex::Real m_rdOcp = R_d / Cp_d;
+  amrex::Vector<bool> m_has_sst_data;
 
   amrex::Vector<const eb_*> m_eb_vec;
   TerrainType m_terrain_type;
@@ -830,6 +868,7 @@ private:
   amrex::Vector<std::unique_ptr<amrex::MultiFab>> olen;
   amrex::Vector<std::unique_ptr<amrex::MultiFab>> pblh;
   amrex::Vector<std::unique_ptr<amrex::MultiFab>> t_surf;
+  amrex::Vector<std::unique_ptr<amrex::MultiFab>> t_surf_phys;
   amrex::Vector<std::unique_ptr<amrex::MultiFab>> q_surf;
   // Diagnostic-only provenance mask. This records the cell-centered source
   // path used by the SurfaceLayer scalar diagnostic path. It must not feed

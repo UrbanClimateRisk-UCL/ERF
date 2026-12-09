@@ -31,11 +31,21 @@ ERF::fill_from_realbdy (const Vector<MultiFab*>& mfs,
 
     double time_tot = time + start_time;
     double time_since_start_bdy = time_tot - start_bdy_time;
+    if (m_fail_on_forcing_exhaustion &&
+        (time_tot < start_bdy_time - 1.0e-6 || time_tot > final_bdy_time + 1.0e-6)) {
+        amrex::Abort("fill_from_realbdy: simulation time " + std::to_string(time_tot) +
+                     " outside wrfbdy coverage [" + std::to_string(start_bdy_time) + ", " +
+                     std::to_string(final_bdy_time) + "] (fail_on_forcing_exhaustion=true).");
+    }
+    if (time_since_start_bdy < 0.0 && time_since_start_bdy >= -1.0e-6) {
+        time_since_start_bdy = 0.0;
+    }
     int n_time    = static_cast<int>( time_since_start_bdy /  dT);
     int n_time_p1 = n_time + 1;
     Real alpha  = static_cast<Real>((time_since_start_bdy - n_time * dT) / dT);
 
-    // Do not over run the last bdy file
+    // Do not over run the last bdy file (only reached when time_tot == final_bdy_time
+    // or fail_on_forcing_exhaustion == false)
     if (time_tot >= final_bdy_time) {
         n_time    = static_cast<int>( (final_bdy_time - start_bdy_time)/ dT);
         n_time_p1 = n_time;

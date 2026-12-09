@@ -135,24 +135,52 @@ ERF::WriteCheckpointFile () const
            BaseStateFile << base_state[0].nGrowVect() << "\n";
        }
 
-       // Persist the LSM scalar step counter (e.g. NoahMP itimestep). Without
-       // this, restart resets the substep schedule, which changes the LSM->MOST
-       // flux firing times and produces a non-bitwise trajectory vs. cold start.
-       if (solverChoice.lsm_type != LandSurfaceType::None) {
-           std::string LsmStepFileName(checkpointname + "/lsm_step");
-           std::ofstream LsmStepFile;
-           LsmStepFile.open(LsmStepFileName.c_str(), std::ofstream::out   |
-                                                     std::ofstream::trunc |
-                                                     std::ofstream::binary);
-           if(! LsmStepFile.good()) {
-               FileOpenFailed(LsmStepFileName);
-           } else {
-               for (int lev = 0; lev <= finest_level; ++lev) {
-                   LsmStepFile << lsm.Get_LSM_Step(lev) << " ";
-               }
-               LsmStepFile << "\n";
-           }
-       }
+        // Persist climate/restart metadata (schema version, absolute time origin,
+        // SST Kelvin representation) for fail-closed validation on restart.
+        {
+            std::string MetaFileName(checkpointname + "/erf_climate_meta");
+            std::ofstream MetaFile(MetaFileName.c_str(),
+                                   std::ofstream::out | std::ofstream::trunc | std::ofstream::binary);
+            if (!MetaFile.good()) {
+                FileOpenFailed(MetaFileName);
+            } else {
+                MetaFile.precision(17);
+                MetaFile << "schema_version 1\n";
+                MetaFile << "start_time " << start_time << "\n";
+                MetaFile << "sst_is_physical_kelvin " << (m_sst_is_physical_kelvin ? 1 : 0) << "\n";
+            }
+        }
+
+        // Persist the LSM scalar step counter (e.g. NoahMP itimestep) and the
+        // per-level update status (used by radiation scheduling). Without these,
+        // restart can shift LSM->MOST or radiation firing times.
+        if (solverChoice.lsm_type != LandSurfaceType::None) {
+            std::string LsmStepFileName(checkpointname + "/lsm_step");
+            std::ofstream LsmStepFile;
+            LsmStepFile.open(LsmStepFileName.c_str(), std::ofstream::out   |
+                                                      std::ofstream::trunc |
+                                                      std::ofstream::binary);
+            if(! LsmStepFile.good()) {
+                FileOpenFailed(LsmStepFileName);
+            } else {
+                for (int lev = 0; lev <= finest_level; ++lev) {
+                    LsmStepFile << lsm.Get_LSM_Step(lev) << " ";
+                }
+                LsmStepFile << "\n";
+            }
+
+            std::string LsmUpdFileName(checkpointname + "/lsm_updated");
+            std::ofstream LsmUpdFile(LsmUpdFileName.c_str(),
+                                     std::ofstream::out | std::ofstream::trunc | std::ofstream::binary);
+            if (!LsmUpdFile.good()) {
+                FileOpenFailed(LsmUpdFileName);
+            } else {
+                for (int lev = 0; lev <= finest_level; ++lev) {
+                    LsmUpdFile << (lsm.Get_LSM_Update_Status(lev) ? 1 : 0) << " ";
+                }
+                LsmUpdFile << "\n";
+            }
+        }
    }
 
     // write the MultiFab data to, e.g., chk00010/Level_0/
@@ -268,12 +296,18 @@ ERF::WriteCheckpointFile () const
             lsm.Write_Lsm_Restart(lev, LsmRestartDir);
         }
 
-        // Write the radiation heating rates
+        // Write the radiation heating rates and full radiative fluxes whenever allocated
         if ((solverChoice.rad_type != RadiationType::None) && (qheating_rates[lev])) {
             int nrad = qheating_rates[lev]->nComp();
             MultiFab mf_rad(grids[lev],dmap[lev],nrad,0);
             MultiFab::Copy(mf_rad,*qheating_rates[lev],0,0,nrad,0);
             VisMF::Write(mf_rad, amrex::MultiFabFileFullPrefix(lev, checkpointname, "Level_", "Qrad"));
+        }
+        if ((solverChoice.rad_type != RadiationType::None) && (rad_fluxes[lev])) {
+            int nflx = rad_fluxes[lev]->nComp();
+            MultiFab mf_rflx(grids[lev],dmap[lev],nflx,0);
+            MultiFab::Copy(mf_rflx,*rad_fluxes[lev],0,0,nflx,0);
+            VisMF::Write(mf_rflx, amrex::MultiFabFileFullPrefix(lev, checkpointname, "Level_", "RadFlux"));
         }
 
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();
@@ -359,14 +393,16 @@ ERF::WriteCheckpointFile () const
             VisMF::Write(m_var, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "Z0"));
         }
 
-        if (sst_lev[lev][0]) {
-            int ntimes = 1;
-            ng = vars_new[lev][Vars::cons].nGrowVect(); ng[2]=0;
-            MultiFab sst_at_t(ba2d[lev],dmap[lev],1,ng);
-            for (int nt(0); nt<ntimes; ++nt) {
-                MultiFab::Copy(sst_at_t,*sst_lev[lev][nt],0,0,1,ng);
-                VisMF::Write(sst_at_t, MultiFabFileFullPrefix(lev, checkpointname, "Level_",
-                                                             "SST_" + std::to_string(nt)));
+        {
+            const MultiFab* sst_to_write = nullptr;
+            for (const auto& sp : sst_lev[lev]) {
+                if (sp) { sst_to_write = sp.get(); break; }
+            }
+            if (sst_to_write) {
+                ng = vars_new[lev][Vars::cons].nGrowVect(); ng[2]=0;
+                MultiFab sst_at_t(ba2d[lev],dmap[lev],1,ng);
+                MultiFab::Copy(sst_at_t, *sst_to_write, 0, 0, 1, ng);
+                VisMF::Write(sst_at_t, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "SST_0"));
             }
         }
 
@@ -547,6 +583,44 @@ ERF::ReadCheckpointFile ()
             : provenance_result.status;
         execution_provenance = erf_provenance::make_incomplete_restart_provenance(
             execution_provenance, failure_status, restart_chkfile);
+    }
+
+    // Validate climate/restart metadata (time origin & schema) BEFORE loading
+    // state or forcing so mismatched wrfinput/origin configurations fail closed.
+    {
+        const std::string MetaFileName(restart_chkfile + "/erf_climate_meta");
+        if (amrex::FileExists(MetaFileName)) {
+            Vector<char> metaCharPtr;
+            ParallelDescriptor::ReadAndBcastFile(MetaFileName, metaCharPtr);
+            std::istringstream mis(std::string(metaCharPtr.dataPtr()));
+            std::string key;
+            int schema_ver = -1;
+            double saved_start_time = -1.0;
+            int saved_sst_kelvin = 0;
+            bool has_schema = false, has_start = false, has_sst_k = false;
+            while (mis >> key) {
+                if (key == "schema_version" && (mis >> schema_ver)) {
+                    has_schema = true;
+                } else if (key == "start_time" && (mis >> saved_start_time)) {
+                    has_start = true;
+                } else if (key == "sst_is_physical_kelvin" && (mis >> saved_sst_kelvin)) {
+                    has_sst_k = true;
+                }
+            }
+            if (!has_schema || schema_ver != 1 || !has_start || !has_sst_k) {
+                amrex::Abort("ReadCheckpointFile: malformed erf_climate_meta in " + restart_chkfile);
+            }
+            if (std::abs(saved_start_time - start_time) > 1.0e-6) {
+                amrex::Abort("ReadCheckpointFile: start_time origin mismatch! Checkpoint start_time=" +
+                             std::to_string(saved_start_time) + " vs configured start_time=" +
+                             std::to_string(start_time) +
+                             ". Refusing to silently shift absolute calendar date.");
+            }
+            m_sst_is_physical_kelvin = (saved_sst_kelvin != 0);
+        } else if (m_strict_lsm_restart) {
+            amrex::Abort("ReadCheckpointFile: missing erf_climate_meta under strict_lsm_restart=true in " +
+                         restart_chkfile);
+        }
     }
 
     // Header
@@ -835,14 +909,33 @@ ERF::ReadCheckpointFile ()
             }
         }
 
-        // Read the radiation heating rates
-        std::string RadFileName(restart_chkfile + "/Level_0/Qrad_H");
-        if ((solverChoice.rad_type != RadiationType::None) && amrex::FileExists(RadFileName)) {
-            amrex::Print() << "Reading radiation heating rates" << std::endl;
-            int nrad = qheating_rates[lev]->nComp();
-            MultiFab mf_rad(grids[lev],dmap[lev],nrad,0);
-            VisMF::Read(mf_rad, MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "Qrad"));
-            MultiFab::Copy(*qheating_rates[lev],mf_rad,0,0,nrad,0);
+        // Read the radiation heating rates and radiative fluxes (per-level checks)
+        if (solverChoice.rad_type != RadiationType::None) {
+            const std::string RadFileName =
+                MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "Qrad") + "_H";
+            if (amrex::FileExists(RadFileName)) {
+                amrex::Print() << "Reading radiation heating rates at level " << lev << std::endl;
+                int nrad = qheating_rates[lev]->nComp();
+                MultiFab mf_rad(grids[lev],dmap[lev],nrad,0);
+                VisMF::Read(mf_rad, MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "Qrad"));
+                MultiFab::Copy(*qheating_rates[lev],mf_rad,0,0,nrad,0);
+            } else if (m_strict_lsm_restart) {
+                amrex::Abort("ReadCheckpointFile: missing required radiation Qrad file " + RadFileName);
+            }
+
+            if (rad_fluxes[lev]) {
+                const std::string RadFluxFileName =
+                    MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "RadFlux") + "_H";
+                if (amrex::FileExists(RadFluxFileName)) {
+                    amrex::Print() << "Reading radiation fluxes at level " << lev << std::endl;
+                    int nflx = rad_fluxes[lev]->nComp();
+                    MultiFab mf_rflx(grids[lev],dmap[lev],nflx,0);
+                    VisMF::Read(mf_rflx, MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "RadFlux"));
+                    MultiFab::Copy(*rad_fluxes[lev],mf_rflx,0,0,nflx,0);
+                } else if (m_strict_lsm_restart) {
+                    amrex::Abort("ReadCheckpointFile: missing required radiation RadFlux file " + RadFluxFileName);
+                }
+            }
         }
 
         IntVect ng = mapfac[lev][MapFacType::m_x]->nGrowVect();
@@ -902,8 +995,9 @@ ERF::ReadCheckpointFile ()
 
         // NOTE: We read MOST data in ReadCheckpointFileMOST (see below)!
 
-        // See if we wrote out SST data
-        std::string FirstSSTFileName(restart_chkfile + "/Level_0/SST_0_H");
+        // See if we wrote out SST data (per-level existence check)
+        std::string FirstSSTFileName =
+            MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "SST_0") + "_H";
         if (amrex::FileExists(FirstSSTFileName))
         {
             amrex::Print() << "Reading SST data" << std::endl;
@@ -918,8 +1012,9 @@ ERF::ReadCheckpointFile ()
             }
         }
 
-        // See if we wrote out TSK data
-        std::string FirstTSKFileName(restart_chkfile + "/Level_0/TSK_0_H");
+        // See if we wrote out TSK data (per-level existence check)
+        std::string FirstTSKFileName =
+            MultiFabFileFullPrefix(lev, restart_chkfile, "Level_", "TSK_0") + "_H";
         if (amrex::FileExists(FirstTSKFileName))
         {
             amrex::Print() << "Reading TSK data" << std::endl;
@@ -1018,11 +1113,8 @@ ERF::ReadCheckpointFile ()
 #endif
     } // for lev
 
-    // Restore the LSM scalar step counter (e.g. NoahMP itimestep) so the
-    // substepping schedule survives restart. lsm.Init() during
-    // MakeNewLevelFromScratch has already reset itimestep to 0 (NoahmpIOVarInit);
-    // override it here from the checkpoint. Older checkpoints without this file
-    // restart with the legacy reset-to-zero behavior.
+    // Restore the LSM scalar step counter (e.g. NoahMP itimestep) and update flag
+    // so substepping and radiation-coupling schedules survive restart bitwise.
     if (solverChoice.lsm_type != LandSurfaceType::None) {
         std::string LsmStepFileName(restart_chkfile + "/lsm_step");
         if (amrex::FileExists(LsmStepFileName)) {
@@ -1036,32 +1128,62 @@ ERF::ReadCheckpointFile ()
                     lsm.Set_LSM_Step(lev, step_val);
                     amrex::Print() << "Restored LSM step counter at level " << lev
                                    << " to " << step_val << std::endl;
+                } else if (m_strict_lsm_restart) {
+                    amrex::Abort("ReadCheckpointFile: truncated lsm_step file at level " +
+                                 std::to_string(lev) + " in " + restart_chkfile);
                 }
             }
+        } else if (m_strict_lsm_restart) {
+            amrex::Abort("ReadCheckpointFile: missing required lsm_step file under strict_lsm_restart=true in " +
+                         restart_chkfile);
         } else {
             amrex::Print() << "Warning: legacy checkpoint without lsm_step file; "
                            << "LSM substep schedule will reset (may break bitwise reproducibility)."
                            << std::endl;
         }
 
-        // Restore the full LSM prognostic state (e.g. NoahMP soil/snow/canopy)
-        // from chk*/noahmp_restart. lsm.Init() during MakeNewLevelFromScratch
-        // has already cold-initialized this state from wrfinput/tables; this
-        // overwrites it with the checkpoint, and NoahMP's per-step In-transfer
-        // pulls it into the physics state on the first Advance (issue #3255).
-        // Legacy checkpoints without this directory fall back to cold-init.
-        std::string LsmRestartDir(restart_chkfile + "/noahmp_restart");
-        if (amrex::FileExists(LsmRestartDir + "/Level_0.nc")) {
+        std::string LsmUpdFileName(restart_chkfile + "/lsm_updated");
+        if (amrex::FileExists(LsmUpdFileName)) {
+            Vector<char> LsmUpdCharPtr;
+            ParallelDescriptor::ReadAndBcastFile(LsmUpdFileName, LsmUpdCharPtr);
+            std::istringstream upd_is(std::string(LsmUpdCharPtr.dataPtr()));
+            int upd_val = 0;
             for (int lev = 0; lev <= finest_level; ++lev) {
-                lsm.Read_Lsm_Restart(lev, LsmRestartDir);
+                if (upd_is >> upd_val) {
+                    lsm.Set_LSM_Update_Status(lev, upd_val != 0);
+                } else if (m_strict_lsm_restart) {
+                    amrex::Abort("ReadCheckpointFile: truncated lsm_updated file at level " +
+                                 std::to_string(lev) + " in " + restart_chkfile);
+                }
             }
-            amrex::Print() << "Restored full NoahMP prognostic state from "
-                           << LsmRestartDir << std::endl;
-        } else {
-            amrex::Print() << "Warning: legacy checkpoint without noahmp_restart; "
-                           << "NoahMP prognostic state cold-initialized from wrfinput "
-                           << "(land trajectory will differ from cold start)."
-                           << std::endl;
+        } else if (m_strict_lsm_restart) {
+            amrex::Abort("ReadCheckpointFile: missing required lsm_updated file under strict_lsm_restart=true in " +
+                         restart_chkfile);
+        }
+
+        // Restore the full LSM prognostic state (e.g. NoahMP soil/snow/canopy)
+        // from chk*/noahmp_restart. Only levels owning native land state
+        // (Has_Per_Level_Land_File(lev)) require a per-level NetCDF restart file.
+        std::string LsmRestartDir(restart_chkfile + "/noahmp_restart");
+        for (int lev = 0; lev <= finest_level; ++lev) {
+            const bool expects_native_file =
+                (solverChoice.lsm_type == LandSurfaceType::NoahMP) &&
+                lsm.Has_Per_Level_Land_File(lev);
+            const std::string lev_nc =
+                LsmRestartDir + "/Level_" + std::to_string(lev) + ".nc";
+            if (amrex::FileExists(lev_nc)) {
+                lsm.Read_Lsm_Restart(lev, LsmRestartDir, m_strict_lsm_restart);
+                amrex::Print() << "Restored full NoahMP prognostic state at level " << lev
+                               << " from " << lev_nc << std::endl;
+            } else if (expects_native_file && m_strict_lsm_restart) {
+                amrex::Abort("ReadCheckpointFile: missing required NoahMP restart file " +
+                             lev_nc + " under strict_lsm_restart=true.");
+            } else if (expects_native_file) {
+                amrex::Print() << "Warning: legacy checkpoint without " << lev_nc << "; "
+                               << "NoahMP prognostic state cold-initialized from wrfinput "
+                               << "(land trajectory will differ from cold start)."
+                               << std::endl;
+            }
         }
     }
 
@@ -1233,6 +1355,44 @@ void
 ERF::ReadVelsOnlyFromCheckpointFile (int lev_to_fill, std::string& chkfile_for_vels)
 {
     Print() << "Reading vels only from native checkpoint " << chkfile_for_vels << " at level " << lev_to_fill << "\n";
+
+    // Validate climate/restart metadata (time origin & schema) BEFORE loading
+    // state or forcing so mismatched wrfinput/origin configurations fail closed.
+    {
+        const std::string MetaFileName(restart_chkfile + "/erf_climate_meta");
+        if (amrex::FileExists(MetaFileName)) {
+            Vector<char> metaCharPtr;
+            ParallelDescriptor::ReadAndBcastFile(MetaFileName, metaCharPtr);
+            std::istringstream mis(std::string(metaCharPtr.dataPtr()));
+            std::string key;
+            int schema_ver = -1;
+            double saved_start_time = -1.0;
+            int saved_sst_kelvin = 0;
+            bool has_schema = false, has_start = false, has_sst_k = false;
+            while (mis >> key) {
+                if (key == "schema_version" && (mis >> schema_ver)) {
+                    has_schema = true;
+                } else if (key == "start_time" && (mis >> saved_start_time)) {
+                    has_start = true;
+                } else if (key == "sst_is_physical_kelvin" && (mis >> saved_sst_kelvin)) {
+                    has_sst_k = true;
+                }
+            }
+            if (!has_schema || schema_ver != 1 || !has_start || !has_sst_k) {
+                amrex::Abort("ReadCheckpointFile: malformed erf_climate_meta in " + restart_chkfile);
+            }
+            if (std::abs(saved_start_time - start_time) > 1.0e-6) {
+                amrex::Abort("ReadCheckpointFile: start_time origin mismatch! Checkpoint start_time=" +
+                             std::to_string(saved_start_time) + " vs configured start_time=" +
+                             std::to_string(start_time) +
+                             ". Refusing to silently shift absolute calendar date.");
+            }
+            m_sst_is_physical_kelvin = (saved_sst_kelvin != 0);
+        } else if (m_strict_lsm_restart) {
+            amrex::Abort("ReadCheckpointFile: missing erf_climate_meta under strict_lsm_restart=true in " +
+                         restart_chkfile);
+        }
+    }
 
     // Header
     std::string File(chkfile_for_vels + "/Header");

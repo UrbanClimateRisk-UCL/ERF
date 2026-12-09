@@ -197,7 +197,10 @@ public:
     }
 
     bool
-    Get_Update_Status () override { return m_updated; }
+    Get_Update_Status () const override { return m_updated; }
+
+    void
+    Set_Update_Status (bool updated) override { m_updated = updated; }
 
     // Checkpoint/restore the NoahMP substep counter via m_itimestep (valid on every
     // rank, unlike noahmpio_vect[0] which is absent on land-free ranks).
@@ -222,7 +225,7 @@ public:
     Write_Lsm_Restart (const std::string& dir) const override;
 
     void
-    Read_Lsm_Restart (const std::string& dir) override;
+    Read_Lsm_Restart (const std::string& dir, bool strict = false) override;
 
     bool
     Is_SLUCM_Active () const override { return m_sf_urban_physics > 0; }

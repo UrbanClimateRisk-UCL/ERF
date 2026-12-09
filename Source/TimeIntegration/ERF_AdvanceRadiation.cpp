@@ -14,8 +14,8 @@ void ERF::advance_radiation (int lev,
         MultiFab *lat_ptr = nullptr;
         MultiFab *lon_ptr = nullptr;
 #endif
-        // T surf from SurfaceLayer if we have it
-        MultiFab* t_surf = (m_SurfaceLayer) ? m_SurfaceLayer->get_t_surf(lev) : nullptr;
+        // Physical Kelvin T_surf from SurfaceLayer if we have it
+        MultiFab* t_surf = (m_SurfaceLayer) ? m_SurfaceLayer->get_t_surf_phys(lev) : nullptr;
 
         // RRTMGP inputs names and pointers
         Vector<std::string> lsm_input_names = rad[lev]->get_lsm_input_varnames();

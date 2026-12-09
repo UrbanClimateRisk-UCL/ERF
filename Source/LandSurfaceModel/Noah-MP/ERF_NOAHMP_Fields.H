@@ -44,6 +44,8 @@
 #define NOAHMP_INPUT_2D_FIELDS(X)                                             \
     /*    ERF comp      NoahmpIO member  */                                   \
     X(    swdown,       SWDOWN  )                                             \
+    X(    swddir,       SWDDIR  )                                             \
+    X(    swddif,       SWDDIF  )                                             \
     X(    glw,          GLW     )                                             \
     X(    coszen,       COSZEN  )
 

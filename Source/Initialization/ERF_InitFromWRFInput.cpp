@@ -1318,24 +1318,37 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
     // *******************************************************************************************
     if ((lev == 0) && !nc_low_file.empty())
     {
+        m_sst_is_physical_kelvin = true;
         low_time_interval = read_times_from_wrflow(nc_low_file, low_data_zlo, start_low_time, final_low_time);
+
+        if (m_fail_on_forcing_exhaustion &&
+            (start_time < start_low_time - 1.0e-6 || start_time > final_low_time + 1.0e-6)) {
+            amrex::Abort("init_from_wrfinput: start_time " + std::to_string(start_time) +
+                         " outside wrflow coverage [" + std::to_string(start_low_time) + ", " +
+                         std::to_string(final_low_time) + "].");
+        }
 
         int ntimes = low_data_zlo.size();
         sst_lev[lev].resize(ntimes);
         tsk_lev[lev].resize(ntimes);
 
-        // We can possibly run out of memory if we load all of wrfbdy and all of wrflow
-        // Thus we only load the first two time slices here and load more only if needed
-        ntimes = amrex::min(ntimes, 3);
+        double time_since_start_low = std::max(0.0, start_time - start_low_time);
+        int n_time_old = std::min(static_cast<int>(time_since_start_low / low_time_interval), ntimes - 1);
+        m_low_last_cleared = n_time_old;
 
-        for (int itime(0); itime < ntimes; ++itime) {
+        // We can possibly run out of memory if we load all of wrfbdy and all of wrflow
+        // Thus we only load the active time window here and load more only if needed
+        int n_end = amrex::min(n_time_old + 3, ntimes);
+
+        for (int itime(n_time_old); itime < n_end; ++itime) {
             read_from_wrflow(itime, nc_low_file, geom[0].Domain(), low_data_zlo);
 
             update_sst_tsk(itime, geom[lev], ba2d[lev],
                            sst_lev[lev], tsk_lev[lev],
                            m_SurfaceLayer, low_data_zlo,
                            lev_new[Vars::cons], *mf_PSFC[lev],
-                           l_rdOcp, lmask_lev[lev][0], use_moist);
+                           l_rdOcp, lmask_lev[lev][0], use_moist,
+                           m_sst_is_physical_kelvin);
         }
     } // lev == 0 && nc_low_file exists
 }

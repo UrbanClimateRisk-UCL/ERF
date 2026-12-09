@@ -75,6 +75,34 @@ orbital_decl (real& calday,
 }
 
 
+/**
+ * Continuous Gregorian/Julian-date solar declination (rad) and Earth-Sun
+ * inverse-square distance factor (eccf = 1/R^2) using the US Naval Observatory
+ * (USNO) low-precision astronomical algorithm (~1 arcmin accuracy within
+ * +/- 2 centuries of J2000.0). Strictly continuous across common/leap year
+ * boundaries because the independent variable (Julian Date) never resets.
+ */
+AMREX_GPU_HOST
+AMREX_FORCE_INLINE
+void
+solar_declin_eccf_from_epoch (const double utc_epoch_sec,
+                              double& delta,
+                              double& eccf)
+{
+    static constexpr double deg2rad = PI / 180.0;
+    const double jd  = 2440587.5 + utc_epoch_sec / 86400.0;
+    const double D   = jd - 2451545.0;
+    const double g   = (357.529 + 0.98560028 * D) * deg2rad;
+    const double q   =  280.459 + 0.98564736 * D;
+    const double L   = (q + 1.915 * std::sin(g) + 0.020 * std::sin(2.0 * g)) * deg2rad;
+    const double eps = (23.439 - 0.00000036 * D) * deg2rad;
+
+    delta = std::asin(std::sin(eps) * std::sin(L));
+    const double R = 1.00014 - 0.01671 * std::cos(g) - 0.00014 * std::cos(2.0 * g);
+    eccf  = 1.0 / (R * R);
+}
+
+
 AMREX_GPU_HOST
 AMREX_FORCE_INLINE
 void

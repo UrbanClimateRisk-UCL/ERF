@@ -251,6 +251,9 @@ public:
     // Interpolate 2D arrays lat_m, lon_m, sinPhi, cosPhi
     void Interp2DArrays (int lev, const amrex::BoxArray& my_ba2d, const amrex::DistributionMapping& my_dm);
 
+    // Propagate a newly loaded coarse wrflow SST record to all active fine levels
+    void propagate_wrflow_sst_to_fine_levels (int itime);
+
     void WriteMyEBSurface ();
 
     // Compute the divergence -- whether EB, no-terrain, flat terrain or general terrain
@@ -1138,12 +1141,14 @@ private:
     static int last_plot3d_file_step_2;
     static int last_plot2d_file_step_1;
     static int last_plot2d_file_step_2;
+    static int last_plot_lsm_file_step;
     static int last_check_file_step;
 
     static double last_plot3d_file_time_1;
     static double last_plot3d_file_time_2;
     static double last_plot2d_file_time_1;
     static double last_plot2d_file_time_2;
+    static double last_plot_lsm_file_time;
     static double last_check_file_time;
 
     amrex::Vector<int> last_subvol_step;
@@ -1220,6 +1225,15 @@ private:
     bool m_plot_face_vels = false;
 
     bool plot_lsm = false;
+    int m_plot_lsm_int = -1;
+    double m_plot_lsm_per = -1.0;
+
+    // Multi-year climate / strict-restart / forcing-bounds controls
+    bool m_strict_lsm_restart = false;
+    bool m_fail_on_forcing_exhaustion = false;
+    bool m_sst_is_physical_kelvin = false;
+    int  m_bdy_last_cleared = 0;
+    int  m_low_last_cleared = 0;
 
     // other sampling output control
     int profile_int = -1;

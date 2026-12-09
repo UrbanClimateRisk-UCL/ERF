@@ -26,6 +26,8 @@ enum class DiagnosticID
     QSurf,
     Z0,
     OLR,
+    SwFluxUp,
+    LwFluxUp,
     SensFlux,
     LatenFlux,
     SurfPres,

@@ -349,6 +349,11 @@ private:
     int m_orbital_mon  = -9999;
     int m_orbital_day  = -9999;
     int m_orbital_sec  = -9999;
+    double m_orbital_sec_exact = -9999.0;
+
+    // Optional: keep radiation strictly on rad_freq_in_steps without forcing
+    // extra coarse-level calls when the land surface model updates.
+    bool m_rad_ignore_lsm_trigger = false;
 
     // Orbital parameters, used for zenith angle calculations.
     // If >= 0, bypass computation based on orbital year and use fixed parameters

@@ -109,9 +109,14 @@ NOAHMP::stage_forcing (const MFIter& mfi,
     const Real dz_uniform = m_geom.CellSize(2);
 
     // Forcing pulled from the coupling data fields
-    const Array4<const Real>& SWDOWN = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn]->const_array(mfi);
-    const Array4<const Real>& GLW    = lsm_fab_data[LsmData_NOAHMP::lw_flux_dn]->const_array(mfi);
-    const Array4<const Real>& COSZEN = lsm_fab_data[LsmData_NOAHMP::cos_zenith_angle]->const_array(mfi);
+    const Array4<const Real>& SWDOWN     = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn]->const_array(mfi);
+    const Array4<const Real>& SW_DIR_VIS = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn_dir_vis]->const_array(mfi);
+    const Array4<const Real>& SW_DIR_NIR = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn_dir_nir]->const_array(mfi);
+    const Array4<const Real>& SW_DIF_VIS = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn_dif_vis]->const_array(mfi);
+    const Array4<const Real>& SW_DIF_NIR = lsm_fab_data[LsmData_NOAHMP::sw_flux_dn_dif_nir]->const_array(mfi);
+    const Array4<const Real>& GLW        = lsm_fab_data[LsmData_NOAHMP::lw_flux_dn]->const_array(mfi);
+    const Array4<const Real>& COSZEN     = lsm_fab_data[LsmData_NOAHMP::cos_zenith_angle]->const_array(mfi);
+    const Real undef = lsm_undefined;
 
     // Pinned (host-accessible, GPU-usable) staging buffer
     Array4<Real> noah_input_arr = blk.input;
@@ -145,6 +150,18 @@ NOAHMP::stage_forcing (const MFIter& mfi,
             ? Real(2.0) * Compute_Zrel_AtCellCenter(i, j, k, Z_ND)
             : dz_uniform;
         noah_input_arr(i,j,0,NoahmpInputComp::swdown)  = SWDOWN(i,j,0);
+        const Real dvis = SW_DIR_VIS(i,j,0);
+        const Real dnir = SW_DIR_NIR(i,j,0);
+        const Real fvis = SW_DIF_VIS(i,j,0);
+        const Real fnir = SW_DIF_NIR(i,j,0);
+        const bool sw_split_ok =
+            std::isfinite(dvis) && std::isfinite(dnir) &&
+            std::isfinite(fvis) && std::isfinite(fnir) &&
+            dvis >= zero_d && dnir >= zero_d && fvis >= zero_d && fnir >= zero_d &&
+            dvis < Real(0.5) * undef && dnir < Real(0.5) * undef &&
+            fvis < Real(0.5) * undef && fnir < Real(0.5) * undef;
+        noah_input_arr(i,j,0,NoahmpInputComp::swddir)  = sw_split_ok ? (dvis + dnir) : Real(-1.0);
+        noah_input_arr(i,j,0,NoahmpInputComp::swddif)  = sw_split_ok ? (fvis + fnir) : Real(-1.0);
         noah_input_arr(i,j,0,NoahmpInputComp::glw)     = GLW(i,j,0);
         noah_input_arr(i,j,0,NoahmpInputComp::coszen)  = COSZEN(i,j,0);
 
@@ -178,6 +195,7 @@ NOAHMP::stage_forcing (const MFIter& mfi,
 
     // (3) Copy pinned staged data to NoahmpIO on the host (3D members take the k/j
     // transpose (i,1,j), 2D take (i,j)); precip is derived below.
+    bool any_sw_split_valid = false;
     LoopOnCpu(bx, [&,zero_d=zero,one_d=one,lsm_max_precip_interval_d=lsm_max_precip_interval]
                       (int i, int j, int ) noexcept
     {
@@ -187,6 +205,10 @@ NOAHMP::stage_forcing (const MFIter& mfi,
         NOAHMP_INPUT_2D_FIELDS(NOAHMP_STAGE_IN_2D)
 #undef NOAHMP_STAGE_IN_3D
 #undef NOAHMP_STAGE_IN_2D
+        if (noah_input_arr(i,j,0,NoahmpInputComp::swddir) >= zero_d &&
+            noah_input_arr(i,j,0,NoahmpInputComp::swddif) >= zero_d) {
+            any_sw_split_valid = true;
+        }
         const Real dz8w_h = noah_input_arr(i,j,0,NoahmpInputComp::dz8w);
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
             std::isfinite(dz8w_h) && dz8w_h > zero_d,
@@ -221,6 +243,7 @@ NOAHMP::stage_forcing (const MFIter& mfi,
         // 0 = "no hail" (a real value, not a sentinel; lsm_undefined would corrupt opt_snf=4)
         noahmpio->MP_HAIL(i,j)   = zero_d;                                        // [mm]
     });
+    noahmpio->HAVE_SW_SPLIT = any_sw_split_valid ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,20 +460,14 @@ NOAHMP::Advance_With_State (const int& lev,
                 static_cast<double>(noahmpio_vect[0].START_JULIAN));
 
             double julian_now = 0.0;
-            erf_noahmp::calendar_from_epoch(epoch0 + static_cast<double>(elapsed_time),
-                                            noah_yr, julian_now);
+            const double epoch_now = epoch0 + static_cast<double>(elapsed_time);
+            erf_noahmp::calendar_from_epoch(epoch_now, noah_yr, julian_now);
             noah_julian = static_cast<Real>(julian_now);
 
-            // Berger (1978) orbit for the current year, then the declination at
-            // this calday. eccen/obliq/mvelp are outputs here (no fixed-orbit
-            // override), which is what orbital_params does for iyear_AD >= 0.
-            double eccen = 0.0, obliq = 0.0, mvelp = 0.0;
-            double obliqr = 0.0, lambm0 = 0.0, mvelpp = 0.0;
-            int orbital_year = noah_yr;
-            orbital_params(orbital_year, eccen, obliq, mvelp, obliqr, lambm0, mvelpp);
-
-            double delta = 0.0, eccf = 0.0, calday = julian_now;
-            orbital_decl(calday, eccen, mvelpp, lambm0, obliqr, delta, eccf);
+            // Continuous USNO Julian-date solar declination matching RRTMGP
+            // (ERF_Radiation.cpp / ERF_OrbCosZenith.H) across common and leap years.
+            double delta = 0.0, eccf = 0.0;
+            solar_declin_eccf_from_epoch(epoch_now, delta, eccf);
             noah_declin = static_cast<Real>(delta);
         }
 

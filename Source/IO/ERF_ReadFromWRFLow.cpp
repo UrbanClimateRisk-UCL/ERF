@@ -41,6 +41,8 @@ read_times_from_wrflow (const std::string& nc_low_file,
         ReadNetCDFFile(nc_low_file, {"Times"}, array_ts, success);
 
         ntimes = array_ts[0].get_vshape()[0];
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(ntimes >= 2,
+            "read_times_from_wrflow: wrflow file must contain at least 2 timestamps.");
 
         Vector<std::string> timeStamps;
         timeStamps.reserve(ntimes);
@@ -63,8 +65,12 @@ read_times_from_wrflow (const std::string& nc_low_file,
 
             if (nt == 1) {
                 timeInterval = static_cast<double>(epochTimes[1] - epochTimes[0]);
-            } else if (nt >= 1) {
-                AMREX_ALWAYS_ASSERT(static_cast<double>(epochTimes[nt] - epochTimes[nt-1]) == timeInterval);
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(timeInterval > 0.0,
+                    "read_times_from_wrflow: nonpositive timestamp spacing in wrflow file.");
+            } else if (nt > 1) {
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+                    static_cast<double>(epochTimes[nt] - epochTimes[nt-1]) == timeInterval,
+                    "read_times_from_wrflow: non-uniform timestamp spacing in wrflow file.");
             }
         }
         start_low_time = static_cast<double>(epochTimes[0]);
@@ -128,8 +134,9 @@ read_from_wrflow (const int itime, const std::string& nc_low_file, const Box& do
 #endif
 
     // *******************************************************************************
-    // Now fill the data
+    // Now fill the data (clear slot defensively so rereads never append duplicates)
     // *******************************************************************************
+    low_data_zlo[itime].clear();
     int nvar = nc_var_names.size();
     for (int iv = 0; iv < nvar; iv++)
     {
@@ -178,7 +185,8 @@ update_sst_tsk (const int itime,
                 const MultiFab& mf_PSFC_lev,
                 const Real rdOcp,
                 std::unique_ptr<iMultiFab>& lmask,
-                const bool /*use_moist*/)
+                const bool /*use_moist*/,
+                const bool store_physical_kelvin)
 {
     auto& domain = geom.Domain();
 
@@ -192,6 +200,137 @@ update_sst_tsk (const int itime,
     int ihi = domain.bigEnd()[0];
     int jlo = domain.smallEnd()[1];
     int jhi = domain.bigEnd()[1];
+
+    if (store_physical_kelvin) {
+        if (!sst_lev[itime]) {
+            sst_lev[itime] = std::make_unique<MultiFab>(ba2d_lev, dm, 1, ngv);
+        }
+        if (SurfLayer) {
+            SurfLayer->update_sst_ptr(0, itime, sst_lev[itime].get());
+        }
+
+        // Fill raw physical SST [K] and validate all water cells in [250, 340] K.
+        iMultiFab valid_mask(ba2d_lev, dm, 1, ngv);
+        valid_mask.setVal(0);
+
+        for (MFIter mfi(*(sst_lev[itime]), false); mfi.isValid(); ++mfi) {
+            Box gtbx = mfi.growntilebox();
+            const FArrayBox& src = low_data_zlo[itime][0];
+            const Array4<Real>& sst_arr       = sst_lev[itime]->array(mfi);
+            const Array4<int>&  valid_arr     = valid_mask.array(mfi);
+            const Array4<const Real>& src_arr = src.const_array();
+            const Array4<const int>&  lm_arr  = (lmask) ? lmask->const_array(mfi) : Array4<const int> {};
+
+            ParallelFor(gtbx, [=] AMREX_GPU_DEVICE (int i, int j, int) noexcept
+            {
+                int li = min(max(i, ilo), ihi);
+                int lj = min(max(j, jlo), jhi);
+                bool is_land = (lm_arr) ? (lm_arr(li, lj, 0) != 0) : true;
+                Real sst_k = src_arr(li, lj, 0);
+                sst_arr(i, j, 0) = sst_k;
+                if (!is_land) {
+                    valid_arr(i, j, 0) = 1;
+                }
+            });
+        }
+
+        // Validate water cells globally and compute fallback mean water SST.
+        ReduceOps<ReduceOpSum, ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
+        ReduceData<Real, Real, Real, Real> reduce_data(reduce_op);
+        using ReduceTuple = typename decltype(reduce_data)::Type;
+
+        for (MFIter mfi(*(sst_lev[itime]), false); mfi.isValid(); ++mfi) {
+            Box vbx = mfi.validbox();
+            const Array4<const Real>& sst_arr   = sst_lev[itime]->const_array(mfi);
+            const Array4<const int>&  valid_arr = valid_mask.const_array(mfi);
+            reduce_op.eval(vbx, reduce_data,
+                [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
+                {
+                    if (valid_arr(i, j, k) == 1) {
+                        Real val = sst_arr(i, j, k);
+                        bool ok = std::isfinite(val);
+                        Real v_min = ok ? val : Real(-1.0e30);
+                        Real v_max = ok ? val : Real( 1.0e30);
+                        return {Real(1.0), ok ? val : Real(0.0), v_min, v_max};
+                    }
+                    return {Real(0.0), Real(0.0), Real(1.0e30), Real(-1.0e30)};
+                });
+        }
+        ReduceTuple hv = reduce_data.value();
+        Real water_cnt = amrex::get<0>(hv);
+        Real water_sum = amrex::get<1>(hv);
+        Real water_min = amrex::get<2>(hv);
+        Real water_max = amrex::get<3>(hv);
+        ParallelDescriptor::ReduceRealSum(water_cnt);
+        ParallelDescriptor::ReduceRealSum(water_sum);
+        ParallelDescriptor::ReduceRealMin(water_min);
+        ParallelDescriptor::ReduceRealMax(water_max);
+
+        if (water_cnt > Real(0.0)) {
+            if (!(water_min >= Real(250.0) && water_max <= Real(340.0))) {
+                amrex::Abort("update_sst_tsk: invalid water SST in wrflow record " +
+                             std::to_string(itime) + " (min=" + std::to_string(water_min) +
+                             " K, max=" + std::to_string(water_max) + " K).");
+            }
+        }
+        const Real fallback_sst = (water_cnt > Real(0.0)) ? (water_sum / water_cnt) : Real(288.0);
+
+        // Dilate valid water SST into adjacent land cells (3 passes) so coarse-to-fine
+        // coastal interpolation never blends ocean temperatures with 0 K land sentinels.
+        MultiFab  sst_next(ba2d_lev, dm, 1, ngv);
+        iMultiFab valid_next(ba2d_lev, dm, 1, ngv);
+        for (int pass = 0; pass < 3; ++pass) {
+            sst_lev[itime]->FillBoundary(geom.periodicity());
+            valid_mask.FillBoundary(geom.periodicity());
+            MultiFab::Copy(sst_next, *sst_lev[itime], 0, 0, 1, ngv);
+            iMultiFab::Copy(valid_next, valid_mask, 0, 0, 1, ngv);
+            for (MFIter mfi(sst_next, false); mfi.isValid(); ++mfi) {
+                Box vbx = mfi.validbox();
+                const Array4<const Real>& s_in  = sst_lev[itime]->const_array(mfi);
+                const Array4<const int>&  v_in  = valid_mask.const_array(mfi);
+                const Array4<Real>&       s_out = sst_next.array(mfi);
+                const Array4<int>&        v_out = valid_next.array(mfi);
+                ParallelFor(vbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+                {
+                    if (v_in(i, j, k) == 0) {
+                        Real sum = Real(0.0);
+                        int  cnt = 0;
+                        for (int dj = -1; dj <= 1; ++dj) {
+                            for (int di = -1; di <= 1; ++di) {
+                                int ni = min(max(i + di, ilo), ihi);
+                                int nj = min(max(j + dj, jlo), jhi);
+                                if (v_in(ni, nj, k) == 1) {
+                                    sum += s_in(ni, nj, k);
+                                    cnt += 1;
+                                }
+                            }
+                        }
+                        if (cnt > 0) {
+                            s_out(i, j, k) = sum / static_cast<Real>(cnt);
+                            v_out(i, j, k) = 1;
+                        }
+                    }
+                });
+            }
+            MultiFab::Copy(*sst_lev[itime], sst_next, 0, 0, 1, ngv);
+            iMultiFab::Copy(valid_mask, valid_next, 0, 0, 1, ngv);
+        }
+
+        // Fill remaining far-inland cells with fallback mean water SST so no sentinel remains.
+        for (MFIter mfi(*(sst_lev[itime]), false); mfi.isValid(); ++mfi) {
+            Box gtbx = mfi.growntilebox();
+            const Array4<Real>&      sst_arr   = sst_lev[itime]->array(mfi);
+            const Array4<const int>& valid_arr = valid_mask.const_array(mfi);
+            ParallelFor(gtbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                if (valid_arr(i, j, k) == 0) {
+                    sst_arr(i, j, k) = fallback_sst;
+                }
+            });
+        }
+        sst_lev[itime]->FillBoundary(geom.periodicity());
+        return;
+    }
 
     if (itime > 0) {
         sst_lev[itime] = std::make_unique<MultiFab>(ba2d_lev,dm,1,ngv);
