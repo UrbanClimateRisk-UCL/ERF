@@ -11,6 +11,7 @@
 #include <ERF_TerrainMetrics.H>
 #include <ERF_TileNoZ.H>
 #include <ERF_ProbCommon.H>
+#include <ERF_FillPatcher.H>
 
 /**
  * Function for computing the fast RHS with no terrain but constant or stretched vertical resolution
@@ -77,7 +78,11 @@ void erf_substep_T (int step, int nrk, int level, int finest_level,
                     amrex::YAFluxRegister* fr_as_fine,
                     bool l_use_moisture, bool l_reflux, bool l_real_bc,
                     const amrex::Real* sinesq_at_lev_d,
-                    const amrex::Real l_damp_coef);
+                    const amrex::Real l_damp_coef,
+                    ERFFillPatcher* FPr_u = nullptr,
+                    ERFFillPatcher* FPr_v = nullptr,
+                    const double new_substep_time = 0.0,
+                    amrex::Vector<amrex::BCRec>* domain_bcs_type = nullptr);
 
 /**
  * Function for computing the fast RHS with moving terrain

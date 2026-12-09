@@ -1066,7 +1066,20 @@ ERF::init_from_wrfinput (int lev, MultiFab& mf_PSFC_lev)
         // **************************************************************************
         // Initialize the terrain itself
         // **************************************************************************
-        init_terrain_from_wrfinput(lev, z_top, boxes_at_level[lev][0], z_phys_nd[lev].get(), mf_PH, *mf_PHB);
+        if (lev == 0) {
+            init_terrain_from_wrfinput(lev, z_top, boxes_at_level[lev][0], z_phys_nd[lev].get(), mf_PH, *mf_PHB);
+        } else {
+            // Fine-level FillPatchTwoLevels operates in computational index space
+            // and init_zphys interpolates z_phys_nd[lev] from lev-1; construct that
+            // final fine geometry BEFORE computing metrics and hydrostatically
+            // rebalancing both the prognostic state and base state (valid + halo).
+            InterpFromCoarseLevel(*z_phys_nd[lev], z_phys_nd[lev]->nGrowVect(),
+                                  z_phys_nd[lev]->nGrowVect(),
+                                  *z_phys_nd[lev-1], 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &node_bilinear_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+        }
         z_phys_nd[lev]->FillBoundary(geom[lev].periodicity());
 
         // **************************************************************************
@@ -1446,13 +1459,22 @@ init_base_state_from_wrfinput (const Box& subdomain,
 
     Real grav = CONST_GRAV;
 
-    for (MFIter mfi(th_hse,TileNoZ()); mfi.isValid(); ++mfi)
+    for (MFIter mfi(th_hse,false); mfi.isValid(); ++mfi)
     {
-            Box bx  = mfi.tilebox();
-            int klo = bx.smallEnd(2);
-            int khi = bx.bigEnd(2);
+            Box vbx = mfi.validbox();
+            int klo = vbx.smallEnd(2);
+            int khi = vbx.bigEnd(2);
 
             AMREX_ALWAYS_ASSERT((klo == k_dom_lo) && (khi == k_dom_hi));
+
+            // Rebalance valid columns AND all lateral ghost columns supported by
+            // z_phys_nd so interior fine-level nest boundaries have continuous
+            // p0/rho0/pi0 across their lateral halo.
+            Box fbx = mfi.fabbox();
+            Box zcc_bx = amrex::enclosedCells((*z_phys_nd)[mfi].box());
+            Box bx = fbx & zcc_bx;
+            int klo_fab = fbx.smallEnd(2);
+            int khi_fab = fbx.bigEnd(2);
             bx.makeSlab(2,klo);
 
             const Array4<Real>&  p_hse_arr = p_hse.array(mfi);
@@ -1551,6 +1573,18 @@ init_base_state_from_wrfinput (const Box& subdomain,
 
                   P_lo = P_hi;
                   z_lo = z_hi;
+                }
+
+                // Keep vertical ghost cells consistent with rebalanced column endpoints
+                for (int k = klo_fab; k < klo; ++k) {
+                     r_hse_arr(i,j,k) =  r_hse_arr(i,j,klo);
+                     p_hse_arr(i,j,k) =  p_hse_arr(i,j,klo);
+                    pi_hse_arr(i,j,k) = pi_hse_arr(i,j,klo);
+                }
+                for (int k = khi+1; k <= khi_fab; ++k) {
+                     r_hse_arr(i,j,k) =  r_hse_arr(i,j,khi);
+                     p_hse_arr(i,j,k) =  p_hse_arr(i,j,khi);
+                    pi_hse_arr(i,j,k) = pi_hse_arr(i,j,khi);
                 }
             });
     } // mfi
