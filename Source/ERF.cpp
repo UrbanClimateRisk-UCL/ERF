@@ -1119,6 +1119,38 @@ ERF::InitData_post ()
     // If lev > 0, we need to fill bc's by interpolation from coarser grid
     for (int lev = 1; lev <= finest_level; ++lev)
     {
+        // When a fine level has no native nc_init_file, inherit the coarse coastal
+        // landmask before Interp2DArrays so water SST checks and SurfaceLayer see water.
+        if (nc_init_file[lev].empty() &&
+            !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
+            !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+            const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
+            const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
+            MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
+            for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& gbx = mfi.growntilebox();
+                const auto src = lmask_lev[lev-1][0]->const_array(mfi);
+                const auto dst = crse_lm.array(mfi);
+                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    dst(i, j, k) = static_cast<Real>(src(i, j, k));
+                });
+            }
+            MultiFab fine_lm(ba2d[lev], dmap[lev], 1, ngv_f);
+            InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
+                                  crse_lm, 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &pc_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+            for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& vbx = mfi.validbox();
+                const auto src = fine_lm.const_array(mfi);
+                const auto dst = lmask_lev[lev][0]->array(mfi);
+                ParallelFor(vbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    dst(i, j, k) = (src(i, j, k) > Real(0.5)) ? 1 : 0;
+                });
+            }
+            lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+        }
         Interp2DArrays(lev,ba2d[lev],dmap[lev]);
     } // lev
 
@@ -1752,13 +1784,16 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
             }
         }
     }
-    if (tsk_lev[lev-1][0]) {
+    if (!tsk_lev[lev-1].empty() && tsk_lev[lev-1][0]) {
         if (tsk_lev[lev].size() < tsk_lev[lev-1].size()) {
             tsk_lev[lev].resize(tsk_lev[lev-1].size());
         }
 #ifdef ERF_USE_NETCDF
-        double time_since_start_low = t_new[0] + start_time - start_low_time;
-        int n_time_old = static_cast<int>(time_since_start_low /  low_time_interval);
+        double time_since_start_low = std::max(0.0, t_new[0] + start_time - start_low_time);
+        int n_time_old = (low_time_interval > 0.0 && low_time_interval < 1.0e30)
+            ? std::min(static_cast<int>(time_since_start_low / low_time_interval),
+                       static_cast<int>(tsk_lev[lev-1].size()) - 1)
+            : 0;
         int ntimes_to_interp = std::min(n_time_old+3, static_cast<int>(tsk_lev[lev-1].size()));
 #else
         // TODO: Fix if TSK is provided without NETCDF
@@ -1767,7 +1802,19 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
 #endif
         auto ngv = tsk_lev[lev-1][0]->nGrowVect(); ngv[2] = 0;
 
-        for (int n = n_time_old; n < ntimes_to_interp; n++) {
+        // Always rebuild static land TSK slot 0 independently of n_time_old so
+        // post-eviction regrids never lose land surface temperature under wrflow.
+        if (!tsk_lev[lev][0]) {
+            tsk_lev[lev][0] = std::make_unique<MultiFab>(my_ba2d, my_dm, 1, ngv);
+            InterpFromCoarseLevel(*tsk_lev[lev][0], ngv, IntVect(0,0,0),
+                                  *tsk_lev[lev-1][0], 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &cell_cons_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+            tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+        }
+
+        for (int n = std::max(1, n_time_old); n < ntimes_to_interp; n++) {
             if (!tsk_lev[lev-1][n]) { continue; }
             if (!tsk_lev[lev][n]) {
                 tsk_lev[lev][n] = std::make_unique<MultiFab>(my_ba2d,my_dm,1,ngv);
@@ -1776,6 +1823,7 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                                       geom[lev-1], geom[lev],
                                       refRatio(lev-1), &cell_cons_interp,
                                       domain_bcs_type, BCVars::cons_bc);
+                tsk_lev[lev][n]->FillBoundary(geom[lev].periodicity());
             }
         }
     }

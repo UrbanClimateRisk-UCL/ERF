@@ -765,7 +765,10 @@ public:
   }
 
   void update_tsk_ptr(const int lev, const int itime, amrex::MultiFab* tsk_ptr) {
-      m_tsk_lev[lev][itime] = tsk_ptr;
+      if (lev < static_cast<int>(m_tsk_lev.size()) &&
+          itime >= 0 && itime < static_cast<int>(m_tsk_lev[lev].size())) {
+          m_tsk_lev[lev][itime] = tsk_ptr;
+      }
   }
 
   enum struct FluxCalcType {

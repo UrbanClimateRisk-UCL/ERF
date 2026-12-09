@@ -479,6 +479,38 @@ ERF::MakeNewLevelFromCoarse (int lev, Real time, const BoxArray& ba,
     //
     FillCoarsePatch(lev, time);
 
+    // Interpolate coastal landmask from coarser level before Interp2DArrays so
+    // dynamically created fine levels inherit water/land cells rather than uniform is_land.
+    if (lev > 0 && !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
+        !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+        const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
+        const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
+        MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
+        for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& gbx = mfi.growntilebox();
+            const auto src = lmask_lev[lev-1][0]->const_array(mfi);
+            const auto dst = crse_lm.array(mfi);
+            ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                dst(i, j, k) = static_cast<Real>(src(i, j, k));
+            });
+        }
+        MultiFab fine_lm(ba2d[lev], dm, 1, ngv_f);
+        InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
+                              crse_lm, 0, 0, 1,
+                              geom[lev-1], geom[lev],
+                              refRatio(lev-1), &pc_interp,
+                              domain_bcs_type, BCVars::cons_bc);
+        for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& vbx = mfi.validbox();
+            const auto src = fine_lm.const_array(mfi);
+            const auto dst = lmask_lev[lev][0]->array(mfi);
+            ParallelFor(vbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                dst(i, j, k) = (src(i, j, k) > Real(0.5)) ? 1 : 0;
+            });
+        }
+        lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+    }
+
     //
     // Interpolate the 2D arrays at the lower boundary
     // Note that ba2d is constructed already in init_stuff, but we have not yet defined dmap[lev]
@@ -640,6 +672,13 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     MultiFab temp_base_state;
 
     std::unique_ptr<MultiFab> temp_zphys_nd;
+
+    // Preserve existing coastal landmask and static TSK[0] before init_stuff
+    // overwrites lmask_lev[lev][0] with uniform solverChoice.is_land[lev].
+    std::unique_ptr<iMultiFab> old_lmask =
+        (!lmask_lev[lev].empty() && lmask_lev[lev][0]) ? std::move(lmask_lev[lev][0]) : nullptr;
+    std::unique_ptr<MultiFab> old_tsk0 =
+        (!tsk_lev[lev].empty() && tsk_lev[lev][0]) ? std::move(tsk_lev[lev][0]) : nullptr;
 
     //********************************************************************************************
     // This allocates all kinds of things, including but not limited to: solution arrays,
@@ -816,10 +855,48 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     // Initialize the 2D data structures
     // ********************************************************************************************
     // NOTE: 2D MFs must be filled before SurfaceLayer is defined since SL class uses sst/tsk
-    // Clear the 2D arrays
-    // Clear ALL resident 2D SST/TSK arrays independently of whether record [0]
-    // is still resident (bounded wrflow residency evicts old records including [0]).
-    {
+    // Restore/remap the coastal landmask BEFORE Interp2DArrays so fine-level
+    // water SST validation and SurfaceLayer see the real coastal mask instead of
+    // uniform solverChoice.is_land[lev] from init_stuff.
+    if (!lmask_lev[lev].empty() && lmask_lev[lev][0]) {
+        if (lev > 0 && !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+            const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
+            const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
+            MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
+            for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& gbx = mfi.growntilebox();
+                const auto src = lmask_lev[lev-1][0]->const_array(mfi);
+                const auto dst = crse_lm.array(mfi);
+                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    dst(i, j, k) = static_cast<Real>(src(i, j, k));
+                });
+            }
+            MultiFab fine_lm(ba2d[lev], dm, 1, ngv_f);
+            InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
+                                  crse_lm, 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &pc_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+            for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& vbx = mfi.validbox();
+                const auto src = fine_lm.const_array(mfi);
+                const auto dst = lmask_lev[lev][0]->array(mfi);
+                ParallelFor(vbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    dst(i, j, k) = (src(i, j, k) > Real(0.5)) ? 1 : 0;
+                });
+            }
+        }
+        if (old_lmask) {
+            lmask_lev[lev][0]->ParallelCopy(*old_lmask, 0, 0, 1,
+                                            IntVect(0,0,0), IntVect(0,0,0),
+                                            geom[lev].periodicity());
+        }
+        lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+    }
+
+    // Clear or remap ALL resident 2D SST/TSK arrays independently of whether
+    // record [0] is still resident (bounded wrflow residency evicts old records).
+    if (lev > 0) {
         bool any_sst = false;
         for (const auto& sp : sst_lev[lev]) { if (sp) { any_sst = true; break; } }
         if (any_sst) {
@@ -829,7 +906,7 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
                 sst_lev[lev][n].reset();
             }
         }
-        bool any_tsk = false;
+        bool any_tsk = (old_tsk0 != nullptr);
         for (const auto& tp : tsk_lev[lev]) { if (tp) { any_tsk = true; break; } }
         if (any_tsk) {
             amrex::Gpu::streamSynchronize();
@@ -838,26 +915,55 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
                 tsk_lev[lev][n].reset();
             }
         }
-    }
-    if (lat_m[lev]) {
-        lat_m[lev].reset();
-    }
-    if (lon_m[lev]) {
-        lon_m[lev].reset();
-    }
-    if (sinPhi_m[lev]) {
-        sinPhi_m[lev].reset();
-    }
-    if (cosPhi_m[lev]) {
-        cosPhi_m[lev].reset();
-    }
+        if (lat_m[lev]) { lat_m[lev].reset(); }
+        if (lon_m[lev]) { lon_m[lev].reset(); }
+        if (sinPhi_m[lev]) { sinPhi_m[lev].reset(); }
+        if (cosPhi_m[lev]) { cosPhi_m[lev].reset(); }
 
-    //
-    // Interpolate the 2D arrays at the lower boundary. We assume that since we created
-    //     them by interpolation it is ok just to recreate them by interpolation.
-    // Note that ba2d is constructed already in init_stuff, but we have not yet defined dmap[lev]
-    //     so we must explicitly pass dm.
-    Interp2DArrays(lev,ba2d[lev],dm);
+        // Interpolate the 2D arrays at the lower boundary onto (ba2d[lev], dm).
+        Interp2DArrays(lev, ba2d[lev], dm);
+
+        // Preserve any native fine-resolution static TSK[0] on overlapping cells.
+        if (old_tsk0) {
+            if (tsk_lev[lev].empty()) { tsk_lev[lev].resize(1); }
+            if (!tsk_lev[lev][0]) {
+                auto ngv = old_tsk0->nGrowVect(); ngv[2] = 0;
+                tsk_lev[lev][0] = std::make_unique<MultiFab>(ba2d[lev], dm, 1, ngv);
+                tsk_lev[lev][0]->setVal(zero);
+            }
+            tsk_lev[lev][0]->ParallelCopy(*old_tsk0, 0, 0, 1,
+                                          IntVect(0,0,0), IntVect(0,0,0),
+                                          geom[lev].periodicity());
+            tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+        }
+    } else {
+        // Level 0 regrid: remap resident 2D SST/TSK arrays onto the new (ba2d[0], dm).
+        amrex::Gpu::streamSynchronize();
+        for (int n = 0; n < static_cast<int>(sst_lev[0].size()); n++) {
+            if (!sst_lev[0][n]) { continue; }
+            auto ngv = sst_lev[0][n]->nGrowVect(); ngv[2] = 0;
+            auto remapped = std::make_unique<MultiFab>(ba2d[0], dm, 1, ngv);
+            remapped->ParallelCopy(*sst_lev[0][n], 0, 0, 1, IntVect(0,0,0), IntVect(0,0,0), geom[0].periodicity());
+            remapped->FillBoundary(geom[0].periodicity());
+            sst_lev[0][n] = std::move(remapped);
+        }
+        if (old_tsk0) {
+            if (tsk_lev[0].empty()) { tsk_lev[0].resize(1); }
+            auto ngv = old_tsk0->nGrowVect(); ngv[2] = 0;
+            auto remapped = std::make_unique<MultiFab>(ba2d[0], dm, 1, ngv);
+            remapped->ParallelCopy(*old_tsk0, 0, 0, 1, IntVect(0,0,0), IntVect(0,0,0), geom[0].periodicity());
+            remapped->FillBoundary(geom[0].periodicity());
+            tsk_lev[0][0] = std::move(remapped);
+        }
+        for (int n = 1; n < static_cast<int>(tsk_lev[0].size()); n++) {
+            if (!tsk_lev[0][n]) { continue; }
+            auto ngv = tsk_lev[0][n]->nGrowVect(); ngv[2] = 0;
+            auto remapped = std::make_unique<MultiFab>(ba2d[0], dm, 1, ngv);
+            remapped->ParallelCopy(*tsk_lev[0][n], 0, 0, 1, IntVect(0,0,0), IntVect(0,0,0), geom[0].periodicity());
+            remapped->FillBoundary(geom[0].periodicity());
+            tsk_lev[0][n] = std::move(remapped);
+        }
+    }
 
     // ********************************************************************************************
     // Update the SurfaceLayer arrays at this level
