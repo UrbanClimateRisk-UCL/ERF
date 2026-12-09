@@ -60,7 +60,7 @@ SurfaceLayer::update_fluxes (const int& lev,
 {
     // Update with SST/TSK data if we have valid SST metadata
     if (!m_has_ocean_lsm_tsurf &&
-        lev < static_cast<int>(m_has_sst_data.size()) && m_has_sst_data[lev]) {
+        lev < static_cast<int>(m_has_sst_data.size()) && m_has_sst_data[lev] != 0) {
         fill_tsurf_with_sst_and_tsk(lev, elapsed_time_since_start_low, cons_in, z_phys_nd);
     }
 
@@ -1215,6 +1215,56 @@ SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
     const Real dz         = m_geom[lev].CellSize(2);
 
     const int klo = m_geom[lev].Domain().smallEnd(2);
+
+    // Consumer-side endpoint validity check: whenever a physical-Kelvin SST
+    // bracket changes at this level, validate that both endpoints are finite and
+    // within [250, 340] K on every water cell before interpolating.
+    if (sst_phys_k &&
+        (m_validated_sst_lo[lev] != m_sst_lev[lev][n_time_lo] ||
+         m_validated_sst_hi[lev] != m_sst_lev[lev][n_time_hi]))
+    {
+        auto check_endpoint = [&](const MultiFab* mf, int rec_idx) {
+            ReduceOps<ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
+            ReduceData<Real, Real, Real> reduce_data(reduce_op);
+            using ReduceTuple = typename decltype(reduce_data)::Type;
+            for (MFIter mfi(*mf, false); mfi.isValid(); ++mfi) {
+                Box vbx = mfi.validbox();
+                if (vbx.smallEnd(2) != klo) { continue; }
+                const auto s_arr  = mf->const_array(mfi);
+                const auto lm_arr = (m_lmask_lev[lev][0]) ? m_lmask_lev[lev][0]->const_array(mfi)
+                                                          : Array4<const int> {};
+                reduce_op.eval(vbx, reduce_data,
+                    [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
+                    {
+                        int is_land = (lm_arr) ? lm_arr(i, j, k) : 1;
+                        if (!is_land) {
+                            Real v = s_arr(i, j, k);
+                            bool ok = std::isfinite(v);
+                            return {Real(1.0), ok ? v : Real(-1.0e30), ok ? v : Real(1.0e30)};
+                        }
+                        return {Real(0.0), Real(1.0e30), Real(-1.0e30)};
+                    });
+            }
+            ReduceTuple hv = reduce_data.value();
+            Real wcnt = amrex::get<0>(hv);
+            Real wmin = amrex::get<1>(hv);
+            Real wmax = amrex::get<2>(hv);
+            ParallelDescriptor::ReduceRealSum(wcnt);
+            ParallelDescriptor::ReduceRealMin(wmin);
+            ParallelDescriptor::ReduceRealMax(wmax);
+            if (wcnt > Real(0.0) && !(wmin >= Real(250.0) && wmax <= Real(340.0))) {
+                amrex::Abort("SurfaceLayer::fill_tsurf_with_sst_and_tsk: invalid water SST endpoint at lev=" +
+                             std::to_string(lev) + " rec=" + std::to_string(rec_idx) +
+                             " (min=" + std::to_string(wmin) + " K, max=" + std::to_string(wmax) + " K).");
+            }
+        };
+        check_endpoint(m_sst_lev[lev][n_time_lo], n_time_lo);
+        if (m_sst_lev[lev][n_time_hi] != m_sst_lev[lev][n_time_lo]) {
+            check_endpoint(m_sst_lev[lev][n_time_hi], n_time_hi);
+        }
+        m_validated_sst_lo[lev] = m_sst_lev[lev][n_time_lo];
+        m_validated_sst_hi[lev] = m_sst_lev[lev][n_time_hi];
+    }
 
     // Populate t_surf (potential temperature for MOST) and t_surf_phys (physical K for qsat/RRTMGP)
     for (MFIter mfi(*t_surf[lev]); mfi.isValid(); ++mfi)

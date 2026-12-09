@@ -433,5 +433,13 @@ private:
     bool m_has_immersed_buildings = false;
     bool m_has_immersed_terrain   = false;
     bool m_do_forest_drag         = false;
+
+    // Shared orbital-selection policy matching ERF_Radiation (continuous USNO
+    // by default; fixed-orbit Berger when explicit rad_orbital_* overrides exist).
+    bool m_fixed_orbital_year   = false;
+    int  m_orbital_year         = -9999;
+    amrex::Real m_orbital_eccen = -amrex::Real(9999.);
+    amrex::Real m_orbital_obliq = -amrex::Real(9999.);
+    amrex::Real m_orbital_mvelp = -amrex::Real(9999.);
 };
 #endif

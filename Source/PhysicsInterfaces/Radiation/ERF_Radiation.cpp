@@ -1097,24 +1097,14 @@ Radiation::run_impl ()
     double calday = one + dpy[m_orbital_mon-1] + (m_orbital_day-one) + m_orbital_sec_exact/86400.0;
     if (leap && m_orbital_mon>2) { calday += one; }
 
-    const bool use_fixed_orbital_params = (m_orbital_eccen >= 0 && m_orbital_obliq >= 0 && m_orbital_mvelp >= 0);
-    if (!m_fixed_orbital_year && !use_fixed_orbital_params) {
-        // m_time already holds absolute UTC epoch seconds (see ERF_AdvanceRadiation.cpp).
-        solar_declin_eccf_from_epoch(m_time, delta, eccf);
-    } else {
-        double obliqr, lambm0, mvelpp;
-        int  orbital_year = m_orbital_year;
-        double eccen      = m_orbital_eccen;
-        double obliq      = m_orbital_obliq;
-        double mvelp      = m_orbital_mvelp;
-        if (use_fixed_orbital_params) {
-            // fixed orbital parameters forced with orbital_year == ORB_UNDEF_INT
-            orbital_year = ORB_UNDEF_INT;
-        }
-        orbital_params(orbital_year, eccen, obliq,
-                       mvelp, obliqr, lambm0, mvelpp);
-        orbital_decl(calday, eccen, mvelpp, lambm0, obliqr, delta, eccf);
-    }
+    // m_time already holds absolute UTC epoch seconds (see ERF_AdvanceRadiation.cpp).
+    compute_solar_declin_eccf(m_time,
+                              m_fixed_orbital_year,
+                              m_orbital_year,
+                              static_cast<double>(m_orbital_eccen),
+                              static_cast<double>(m_orbital_obliq),
+                              static_cast<double>(m_orbital_mvelp),
+                              delta, eccf);
 
     // Overwrite eccf if using a fixed solar constant.
     auto fixed_total_solar_irradiance = m_fixed_total_solar_irradiance;

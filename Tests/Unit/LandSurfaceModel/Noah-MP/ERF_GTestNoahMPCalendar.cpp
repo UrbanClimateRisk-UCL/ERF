@@ -241,3 +241,64 @@ TEST(NoahMPCalendar, DeclinationFollowsTheSeason)
     // really in June is a ~47 degree declination error.
     EXPECT_GT(std::abs(d_jun - d_jan) * 180.0 / PI, 45.0);
 }
+
+// Continuous USNO solar declination oracle across common/leap year transitions
+// (2011 -> 2012 -> 2013) and both 2012 equinoxes, plus shared fixed-orbit policy.
+TEST(NoahMPCalendar, ContinuousUSNOSolarOracleAndFixedOrbitParity)
+{
+    constexpr double rad2deg = 180.0 / PI;
+
+    auto epoch_utc = [](const std::string& ts) {
+        return static_cast<double>(getEpochTime(ts, "%Y-%m-%d %H:%M:%S"));
+    };
+
+    // 1. 2012 vernal equinox (2012-03-20 05:14 UTC) and autumnal equinox (2012-09-22 14:49 UTC)
+    double d_vernal = 0.0, e_vernal = 0.0;
+    solar_declin_eccf_from_epoch(epoch_utc("2012-03-20 05:14:00"), d_vernal, e_vernal);
+    EXPECT_LT(std::abs(d_vernal * rad2deg), 0.05);
+    EXPECT_NEAR(e_vernal, 1.008, 0.02);
+
+    double d_autumn = 0.0, e_autumn = 0.0;
+    solar_declin_eccf_from_epoch(epoch_utc("2012-09-22 14:49:00"), d_autumn, e_autumn);
+    EXPECT_LT(std::abs(d_autumn * rad2deg), 0.05);
+    EXPECT_NEAR(e_autumn, 0.993, 0.02);
+
+    // 2. Strict hourly continuity across 2011->2012, 2012 Feb 28->29->Mar 1, 2012->2013
+    const char* windows[][2] = {
+        {"2011-12-30 00:00:00", "2012-01-03 00:00:00"},
+        {"2012-02-28 00:00:00", "2012-03-02 00:00:00"},
+        {"2012-12-30 00:00:00", "2013-01-03 00:00:00"}
+    };
+    for (const auto& w : windows) {
+        const double t0 = epoch_utc(w[0]);
+        const double t1 = epoch_utc(w[1]);
+        double prev_d = 0.0, prev_e = 0.0;
+        bool first = true;
+        for (double t = t0; t <= t1 + 1.0; t += 3600.0) {
+            double d = 0.0, e = 0.0;
+            compute_solar_declin_eccf(t, false, -9999, -9999.0, -9999.0, -9999.0, d, e);
+            if (!first) {
+                // Hourly solar declination change is <= ~0.017 deg/hr even at equinox.
+                EXPECT_LT(std::abs(d - prev_d) * rad2deg, 0.025) << "jump at epoch " << t;
+                EXPECT_LT(std::abs(e - prev_e), 1.0e-4) << "eccf jump at epoch " << t;
+            }
+            prev_d = d; prev_e = e; first = false;
+        }
+    }
+
+    // 3. Shared fixed-orbit policy matches explicit Berger orbital_params/orbital_decl
+    const double t_leap = epoch_utc("2012-07-15 12:00:00");
+    double d_shared = 0.0, e_shared = 0.0;
+    compute_solar_declin_eccf(t_leap, true, 1990, -9999.0, -9999.0, -9999.0, d_shared, e_shared);
+
+    double eccen = -9999.0, obliq = -9999.0, mvelp = -9999.0;
+    double obliqr = 0.0, lambm0 = 0.0, mvelpp = 0.0;
+    int yr = 1990;
+    orbital_params(yr, eccen, obliq, mvelp, obliqr, lambm0, mvelpp);
+    // 1990 is non-leap: July 15 12Z is day 1 + 181 + 14 + 0.5 = 196.5
+    double calday_1990 = 196.5;
+    double d_ref = 0.0, e_ref = 0.0;
+    orbital_decl(calday_1990, eccen, mvelpp, lambm0, obliqr, d_ref, e_ref);
+    EXPECT_DOUBLE_EQ(d_shared, d_ref);
+    EXPECT_DOUBLE_EQ(e_shared, e_ref);
+}

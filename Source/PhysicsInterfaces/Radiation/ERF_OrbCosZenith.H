@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <cmath>
+#include <ctime>
 
 #include <ERF_Constants.H>
 
@@ -617,5 +618,59 @@ orbital_cos_zenith (real& jday,
         return  std::sin(lat)*std::sin(declin) - std::cos(lat)*std::cos(declin) *
                 std::cos((jday-floor(jday))*real(two)*PI + lon);
     }
+}
+
+/**
+ * Shared solar declination and Earth-Sun distance factor (eccf) policy used by
+ * both RRTMGP radiation (ERF_Radiation.cpp) and Noah-MP/SLUCM
+ * (ERF_NOAHMP_Advance.cpp). Uses continuous USNO Julian-date astronomy unless a
+ * fixed orbital year or explicit fixed Berger orbital parameters are set.
+ */
+AMREX_GPU_HOST
+AMREX_FORCE_INLINE
+void
+compute_solar_declin_eccf (const double utc_epoch_sec,
+                           const bool fixed_orbital_year,
+                           const int orbital_year_in,
+                           const double orbital_eccen_in,
+                           const double orbital_obliq_in,
+                           const double orbital_mvelp_in,
+                           double& delta,
+                           double& eccf)
+{
+    const bool use_fixed_orbital_params =
+        (orbital_eccen_in >= 0.0 && orbital_obliq_in >= 0.0 && orbital_mvelp_in >= 0.0);
+    if (!fixed_orbital_year && !use_fixed_orbital_params) {
+        solar_declin_eccf_from_epoch(utc_epoch_sec, delta, eccf);
+        return;
+    }
+
+    const double floor_sec = std::floor(utc_epoch_sec);
+    auto tt = static_cast<std::time_t>(floor_sec);
+    std::tm ti{};
+#ifdef _WIN32
+    gmtime_s(&ti, &tt);
+#else
+    gmtime_r(&tt, &ti);
+#endif
+    const int orb_year = fixed_orbital_year ? orbital_year_in : (ti.tm_year + 1900);
+    const int orb_mon  = ti.tm_mon + 1;
+    const int orb_day  = ti.tm_mday;
+    const double sec_exact = static_cast<double>(ti.tm_hour * 3600 + ti.tm_min * 60 + ti.tm_sec)
+                           + (utc_epoch_sec - floor_sec);
+
+    static constexpr double dpy[] = {0.0, 31.0, 59.0, 90.0, 120.0, 151.0,
+                                     181.0, 212.0, 243.0, 273.0, 304.0, 334.0};
+    const bool leap = (orb_year % 4 == 0 && (!(orb_year % 100 == 0) || (orb_year % 400 == 0)));
+    double calday = 1.0 + dpy[orb_mon - 1] + static_cast<double>(orb_day - 1) + sec_exact / 86400.0;
+    if (leap && orb_mon > 2) { calday += 1.0; }
+
+    double obliqr = 0.0, lambm0 = 0.0, mvelpp = 0.0;
+    int orbital_year = use_fixed_orbital_params ? ORB_UNDEF_INT : orb_year;
+    double eccen = orbital_eccen_in;
+    double obliq = orbital_obliq_in;
+    double mvelp = orbital_mvelp_in;
+    orbital_params(orbital_year, eccen, obliq, mvelp, obliqr, lambm0, mvelpp);
+    orbital_decl(calday, eccen, mvelpp, lambm0, obliqr, delta, eccf);
 }
 #endif

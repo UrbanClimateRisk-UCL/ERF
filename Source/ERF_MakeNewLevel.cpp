@@ -817,14 +817,26 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     // ********************************************************************************************
     // NOTE: 2D MFs must be filled before SurfaceLayer is defined since SL class uses sst/tsk
     // Clear the 2D arrays
-    if (sst_lev[lev][0]) {
-        for (int n = 0; n < sst_lev[lev].size(); n++) {
-            sst_lev[lev][n].reset();
+    // Clear ALL resident 2D SST/TSK arrays independently of whether record [0]
+    // is still resident (bounded wrflow residency evicts old records including [0]).
+    {
+        bool any_sst = false;
+        for (const auto& sp : sst_lev[lev]) { if (sp) { any_sst = true; break; } }
+        if (any_sst) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(sst_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_sst_ptr(lev, n, nullptr); }
+                sst_lev[lev][n].reset();
+            }
         }
-    }
-    if (tsk_lev[lev][0]) {
-        for (int n = 0; n < tsk_lev[lev].size(); n++) {
-            tsk_lev[lev][n].reset();
+        bool any_tsk = false;
+        for (const auto& tp : tsk_lev[lev]) { if (tp) { any_tsk = true; break; } }
+        if (any_tsk) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(tsk_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_tsk_ptr(lev, n, nullptr); }
+                tsk_lev[lev][n].reset();
+            }
         }
     }
     if (lat_m[lev]) {
@@ -928,14 +940,26 @@ ERF::ClearLevel (int lev)
     }
 
     // Clears the 2D arrays
-    if (sst_lev[lev][0]) {
-        for (int n = 0; n < sst_lev[lev].size(); n++) {
-            sst_lev[lev][n].reset();
+    // Clear ALL resident 2D SST/TSK arrays independently of whether record [0]
+    // is still resident (bounded wrflow residency evicts old records including [0]).
+    {
+        bool any_sst = false;
+        for (const auto& sp : sst_lev[lev]) { if (sp) { any_sst = true; break; } }
+        if (any_sst) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(sst_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_sst_ptr(lev, n, nullptr); }
+                sst_lev[lev][n].reset();
+            }
         }
-    }
-    if (tsk_lev[lev][0]) {
-        for (int n = 0; n < tsk_lev[lev].size(); n++) {
-            tsk_lev[lev][n].reset();
+        bool any_tsk = false;
+        for (const auto& tp : tsk_lev[lev]) { if (tp) { any_tsk = true; break; } }
+        if (any_tsk) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(tsk_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_tsk_ptr(lev, n, nullptr); }
+                tsk_lev[lev][n].reset();
+            }
         }
     }
     if (lat_m[lev]) {

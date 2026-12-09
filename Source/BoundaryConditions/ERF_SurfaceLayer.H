@@ -347,7 +347,9 @@ public:
           m_sst_lev.resize(nlevs);
           m_tsk_lev.resize(nlevs);
           m_lmask_lev.resize(nlevs);
-          m_has_sst_data.resize(nlevs, false);
+          m_has_sst_data.resize(nlevs, 0);
+          m_validated_sst_lo.resize(nlevs, nullptr);
+          m_validated_sst_hi.resize(nlevs, nullptr);
 
           // Size the MOST params for all levels
           z_0.resize(nlevs);
@@ -368,6 +370,10 @@ public:
       m_sst_lev[lev].resize(nt_tot_sst);
       for (int nt(0); nt < nt_tot_sst; ++nt) {
           m_sst_lev[lev][nt] = sst_lev[nt].get();
+      }
+      if (lev < static_cast<int>(m_validated_sst_lo.size())) {
+          m_validated_sst_lo[lev] = nullptr;
+          m_validated_sst_hi[lev] = nullptr;
       }
       int nt_tot_tsk = static_cast<int>(tsk_lev.size());
       m_tsk_lev[lev].resize(nt_tot_tsk);
@@ -514,9 +520,9 @@ public:
       for (const auto* p : m_sst_lev[lev]) {
           if (p != nullptr) { has_any_sst = true; break; }
       }
-      m_has_sst_data[lev] = has_any_sst || m_sst_is_physical_kelvin;
+      m_has_sst_data[lev] = (has_any_sst || m_sst_is_physical_kelvin) ? 1 : 0;
 
-      bool use_sst = m_has_sst_data[lev];
+      bool use_sst = (m_has_sst_data[lev] != 0);
       bool use_tsk = (!m_tsk_lev[lev].empty() && m_tsk_lev[lev][0]);
       if (use_sst || use_tsk || m_has_lsm_tsurf) {
           // Valid SST, TSK or LSM data; t_surf set before computing fluxes (avoids
@@ -748,8 +754,12 @@ public:
               m_sst_lev[lev].resize(itime + 1, nullptr);
           }
           m_sst_lev[lev][itime] = sst_ptr;
+          if (lev < static_cast<int>(m_validated_sst_lo.size())) {
+              m_validated_sst_lo[lev] = nullptr;
+              m_validated_sst_hi[lev] = nullptr;
+          }
           if (sst_ptr != nullptr && lev < static_cast<int>(m_has_sst_data.size())) {
-              m_has_sst_data[lev] = true;
+              m_has_sst_data[lev] = 1;
           }
       }
   }
@@ -856,7 +866,7 @@ private:
   bool m_sst_is_physical_kelvin = false;
   bool m_fail_on_forcing_exhaustion = false;
   amrex::Real m_rdOcp = R_d / Cp_d;
-  amrex::Vector<bool> m_has_sst_data;
+  amrex::Vector<int> m_has_sst_data;
 
   amrex::Vector<const eb_*> m_eb_vec;
   TerrainType m_terrain_type;
@@ -876,6 +886,8 @@ private:
   amrex::Vector<std::unique_ptr<amrex::MultiFab>> surface_diagnostic_source;
 
   amrex::Vector<amrex::Vector<amrex::MultiFab*>>  m_sst_lev;
+  amrex::Vector<const amrex::MultiFab*>           m_validated_sst_lo;
+  amrex::Vector<const amrex::MultiFab*>           m_validated_sst_hi;
   amrex::Vector<amrex::Vector<amrex::MultiFab*>>  m_tsk_lev;
   amrex::Vector<amrex::Vector<amrex::iMultiFab*>> m_lmask_lev;
   amrex::Vector<amrex::Vector<amrex::MultiFab*>>  m_lsm_data_lev;

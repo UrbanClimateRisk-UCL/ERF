@@ -464,10 +464,18 @@ NOAHMP::Advance_With_State (const int& lev,
             erf_noahmp::calendar_from_epoch(epoch_now, noah_yr, julian_now);
             noah_julian = static_cast<Real>(julian_now);
 
-            // Continuous USNO Julian-date solar declination matching RRTMGP
-            // (ERF_Radiation.cpp / ERF_OrbCosZenith.H) across common and leap years.
+            // Shared solar declination policy matching RRTMGP
+            // (ERF_Radiation.cpp / ERF_OrbCosZenith.H): continuous USNO
+            // Julian-date astronomy by default, or Berger when fixed-orbit
+            // overrides are configured.
             double delta = 0.0, eccf = 0.0;
-            solar_declin_eccf_from_epoch(epoch_now, delta, eccf);
+            compute_solar_declin_eccf(epoch_now,
+                                      m_fixed_orbital_year,
+                                      m_orbital_year,
+                                      static_cast<double>(m_orbital_eccen),
+                                      static_cast<double>(m_orbital_obliq),
+                                      static_cast<double>(m_orbital_mvelp),
+                                      delta, eccf);
             noah_declin = static_cast<Real>(delta);
         }
 

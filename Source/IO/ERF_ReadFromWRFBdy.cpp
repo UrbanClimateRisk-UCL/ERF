@@ -1080,6 +1080,13 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
         convert_wrfbdy_data(itime, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
         convert_wrfbdy_data(itime, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
 
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            static_cast<int>(bdy_data_xlo[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_xhi[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_ylo[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_yhi[itime].size()) == n_per_time,
+            "read_and_convert_from_wrfbdy: unexpected boundary field count after conversion.");
+
         if (is_anelastic) {
             if (populated_prev) {
                 enforceInOutSolvability_bdy(rho0,

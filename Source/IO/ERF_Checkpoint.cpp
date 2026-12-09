@@ -393,7 +393,7 @@ ERF::WriteCheckpointFile () const
             VisMF::Write(m_var, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "Z0"));
         }
 
-        {
+        if (!m_sst_is_physical_kelvin) {
             const MultiFab* sst_to_write = nullptr;
             for (const auto& sp : sst_lev[lev]) {
                 if (sp) { sst_to_write = sp.get(); break; }
@@ -1167,7 +1167,7 @@ ERF::ReadCheckpointFile ()
         std::string LsmRestartDir(restart_chkfile + "/noahmp_restart");
         for (int lev = 0; lev <= finest_level; ++lev) {
             const bool expects_native_file =
-                (solverChoice.lsm_type == LandSurfaceType::NoahMP) &&
+                (solverChoice.lsm_type == LandSurfaceType::NOAHMP) &&
                 lsm.Has_Per_Level_Land_File(lev);
             const std::string lev_nc =
                 LsmRestartDir + "/Level_" + std::to_string(lev) + ".nc";
@@ -1355,44 +1355,6 @@ void
 ERF::ReadVelsOnlyFromCheckpointFile (int lev_to_fill, std::string& chkfile_for_vels)
 {
     Print() << "Reading vels only from native checkpoint " << chkfile_for_vels << " at level " << lev_to_fill << "\n";
-
-    // Validate climate/restart metadata (time origin & schema) BEFORE loading
-    // state or forcing so mismatched wrfinput/origin configurations fail closed.
-    {
-        const std::string MetaFileName(restart_chkfile + "/erf_climate_meta");
-        if (amrex::FileExists(MetaFileName)) {
-            Vector<char> metaCharPtr;
-            ParallelDescriptor::ReadAndBcastFile(MetaFileName, metaCharPtr);
-            std::istringstream mis(std::string(metaCharPtr.dataPtr()));
-            std::string key;
-            int schema_ver = -1;
-            double saved_start_time = -1.0;
-            int saved_sst_kelvin = 0;
-            bool has_schema = false, has_start = false, has_sst_k = false;
-            while (mis >> key) {
-                if (key == "schema_version" && (mis >> schema_ver)) {
-                    has_schema = true;
-                } else if (key == "start_time" && (mis >> saved_start_time)) {
-                    has_start = true;
-                } else if (key == "sst_is_physical_kelvin" && (mis >> saved_sst_kelvin)) {
-                    has_sst_k = true;
-                }
-            }
-            if (!has_schema || schema_ver != 1 || !has_start || !has_sst_k) {
-                amrex::Abort("ReadCheckpointFile: malformed erf_climate_meta in " + restart_chkfile);
-            }
-            if (std::abs(saved_start_time - start_time) > 1.0e-6) {
-                amrex::Abort("ReadCheckpointFile: start_time origin mismatch! Checkpoint start_time=" +
-                             std::to_string(saved_start_time) + " vs configured start_time=" +
-                             std::to_string(start_time) +
-                             ". Refusing to silently shift absolute calendar date.");
-            }
-            m_sst_is_physical_kelvin = (saved_sst_kelvin != 0);
-        } else if (m_strict_lsm_restart) {
-            amrex::Abort("ReadCheckpointFile: missing erf_climate_meta under strict_lsm_restart=true in " +
-                         restart_chkfile);
-        }
-    }
 
     // Header
     std::string File(chkfile_for_vels + "/Header");
