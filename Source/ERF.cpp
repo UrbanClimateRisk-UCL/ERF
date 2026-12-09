@@ -16,6 +16,7 @@
 
 #include "ERF_EpochTime.H"
 #include "ERF_Utils.H"
+#include "ERF_SurfaceGhostUtils.H"
 #include "ERF_TerrainMetrics.H"
 #include "ERF_SrcHeaders.H"
 //#include "ERF_BuoyancyUtils.H"
@@ -1120,52 +1121,15 @@ ERF::InitData_post ()
     for (int lev = 1; lev <= finest_level; ++lev)
     {
         // When a fine level has no native nc_init_file, inherit the coarse coastal
-        // landmask (including coarse-fine and physical-boundary ghosts) before
-        // Interp2DArrays so water SST checks and SurfaceLayer see water everywhere.
+        // landmask (valid + coarse-fine + non-periodic physical-boundary ghosts)
+        // before Interp2DArrays so water SST checks and SurfaceLayer see water everywhere.
         if (nc_init_file[lev].empty() &&
             !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
             !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
-            const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
-            const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
-            MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
-            for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-                const Box& gbx = mfi.growntilebox();
-                const auto src = lmask_lev[lev-1][0]->const_array(mfi);
-                const auto dst = crse_lm.array(mfi);
-                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                    dst(i, j, k) = static_cast<Real>(src(i, j, k));
-                });
-            }
-            crse_lm.FillBoundary(geom[lev-1].periodicity());
-            MultiFab fine_lm(ba2d[lev], dmap[lev], 1, ngv_f);
-            fine_lm.setVal(static_cast<Real>(solverChoice.is_land[lev]));
-            InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
-                                  crse_lm, 0, 0, 1,
-                                  geom[lev-1], geom[lev],
-                                  refRatio(lev-1), &pc_interp,
-                                  domain_bcs_type, BCVars::cons_bc);
-            fine_lm.FillBoundary(geom[lev].periodicity());
-            const Box dom2d = amrex::makeSlab(geom[lev].Domain(), 2, 0);
-            const auto is_per = geom[lev].isPeriodic();
-            for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-                const Box& gbx = mfi.growntilebox();
-                const Box& vbx = mfi.validbox();
-                const int v_ilo = vbx.smallEnd(0), v_ihi = vbx.bigEnd(0);
-                const int v_jlo = vbx.smallEnd(1), v_jhi = vbx.bigEnd(1);
-                const int d_ilo = dom2d.smallEnd(0), d_ihi = dom2d.bigEnd(0);
-                const int d_jlo = dom2d.smallEnd(1), d_jhi = dom2d.bigEnd(1);
-                const bool px = is_per[0], py = is_per[1];
-                const auto src = fine_lm.const_array(mfi);
-                const auto dst = lmask_lev[lev][0]->array(mfi);
-                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                    const bool ox = (!px && (i < d_ilo || i > d_ihi));
-                    const bool oy = (!py && (j < d_jlo || j > d_jhi));
-                    const int ii = ox ? amrex::min(amrex::max(i, v_ilo), v_ihi) : i;
-                    const int jj = oy ? amrex::min(amrex::max(j, v_jlo), v_jhi) : j;
-                    dst(i, j, k) = (src(ii, jj, k) > Real(0.5)) ? 1 : 0;
-                });
-            }
-            lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::interp_coarse_lmask_to_fine(
+                *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+                geom[lev-1], geom[lev], refRatio(lev-1),
+                domain_bcs_type, solverChoice.is_land[lev]);
         }
         Interp2DArrays(lev,ba2d[lev],dmap[lev]);
     } // lev
@@ -1641,6 +1605,7 @@ ERF::propagate_wrflow_sst_to_fine_levels (int itime)
                                   refRatio(lev-1), &cell_cons_interp,
                                   domain_bcs_type, BCVars::cons_bc);
             sst_lev[lev][itime]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*sst_lev[lev][itime], geom[lev]);
 
             if (m_sst_is_physical_kelvin) {
                 // Validate interpolated fine-level water SST endpoints in [250, 340] K.
@@ -1761,6 +1726,7 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                                           refRatio(lev-1), &cell_cons_interp,
                                           domain_bcs_type, BCVars::cons_bc);
                     sst_lev[lev][n]->FillBoundary(geom[lev].periodicity());
+                    erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*sst_lev[lev][n], geom[lev]);
 
                     if (m_sst_is_physical_kelvin) {
                         ReduceOps<ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
@@ -1828,6 +1794,7 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                                   refRatio(lev-1), &cell_cons_interp,
                                   domain_bcs_type, BCVars::cons_bc);
             tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][0], geom[lev]);
         }
 
         for (int n = std::max(1, n_time_old); n < ntimes_to_interp; n++) {
@@ -1840,6 +1807,7 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                                       refRatio(lev-1), &cell_cons_interp,
                                       domain_bcs_type, BCVars::cons_bc);
                 tsk_lev[lev][n]->FillBoundary(geom[lev].periodicity());
+                erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][n], geom[lev]);
             }
         }
     }

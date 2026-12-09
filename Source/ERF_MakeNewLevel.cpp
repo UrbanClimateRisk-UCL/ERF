@@ -14,6 +14,7 @@
 
 #include "ERF.H"
 #include "ERF_Utils.H"
+#include "ERF_SurfaceGhostUtils.H"
 #include "ERF_ProbCommon.H"
 
 using namespace amrex;
@@ -479,49 +480,15 @@ ERF::MakeNewLevelFromCoarse (int lev, Real time, const BoxArray& ba,
     //
     FillCoarsePatch(lev, time);
 
-    // Interpolate coastal landmask from coarser level (including coarse-fine and
-    // physical-boundary ghosts consumed by SurfaceLayer/MOST growntilebox) before
+    // Interpolate coastal landmask from coarser level (valid + coarse-fine +
+    // non-periodic physical-boundary ghosts consumed by SurfaceLayer/MOST) before
     // Interp2DArrays so dynamically created fine levels never see uniform is_land ghosts.
     if (lev > 0 && !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
         !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
-        const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
-        const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
-        MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
-        for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-            const Box& gbx = mfi.growntilebox();
-            const auto src = lmask_lev[lev-1][0]->const_array(mfi);
-            const auto dst = crse_lm.array(mfi);
-            ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                dst(i, j, k) = static_cast<Real>(src(i, j, k));
-            });
-        }
-        crse_lm.FillBoundary(geom[lev-1].periodicity());
-        MultiFab fine_lm(ba2d[lev], dm, 1, ngv_f);
-        fine_lm.setVal(static_cast<Real>(solverChoice.is_land[lev]));
-        InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
-                              crse_lm, 0, 0, 1,
-                              geom[lev-1], geom[lev],
-                              refRatio(lev-1), &pc_interp,
-                              domain_bcs_type, BCVars::cons_bc);
-        fine_lm.FillBoundary(geom[lev].periodicity());
-        const Box dom2d = amrex::makeSlab(geom[lev].Domain(), 2, 0);
-        for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-            const Box& gbx = mfi.growntilebox();
-            const Box& vbx = mfi.validbox();
-            const int v_ilo = vbx.smallEnd(0), v_ihi = vbx.bigEnd(0);
-            const int v_jlo = vbx.smallEnd(1), v_jhi = vbx.bigEnd(1);
-            const int d_ilo = dom2d.smallEnd(0), d_ihi = dom2d.bigEnd(0);
-            const int d_jlo = dom2d.smallEnd(1), d_jhi = dom2d.bigEnd(1);
-            const auto src = fine_lm.const_array(mfi);
-            const auto dst = lmask_lev[lev][0]->array(mfi);
-            ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                const bool outside_dom = (i < d_ilo || i > d_ihi || j < d_jlo || j > d_jhi);
-                const int ii = outside_dom ? amrex::min(amrex::max(i, v_ilo), v_ihi) : i;
-                const int jj = outside_dom ? amrex::min(amrex::max(j, v_jlo), v_jhi) : j;
-                dst(i, j, k) = (src(ii, jj, k) > Real(0.5)) ? 1 : 0;
-            });
-        }
-        lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+        erf_surface_ghost::interp_coarse_lmask_to_fine(
+            *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+            geom[lev-1], geom[lev], refRatio(lev-1),
+            domain_bcs_type, solverChoice.is_land[lev]);
     }
 
     //
@@ -876,83 +843,13 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     // Restore/remap the coastal landmask (valid + coarse-fine + physical-boundary
     // ghosts consumed by SurfaceLayer/MOST) BEFORE Interp2DArrays so water SST
     // validation and MOST never see uniform solverChoice.is_land[lev] from init_stuff.
-    auto clamp_dom_bndry_2d_i = [&](iMultiFab& imf, int l) {
-        const Box dom2d = amrex::makeSlab(geom[l].Domain(), 2, 0);
-        const auto is_per = geom[l].isPeriodic();
-        for (MFIter mfi(imf, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-            const Box& gbx = mfi.growntilebox();
-            const Box& vbx = mfi.validbox();
-            const int v_ilo = vbx.smallEnd(0), v_ihi = vbx.bigEnd(0);
-            const int v_jlo = vbx.smallEnd(1), v_jhi = vbx.bigEnd(1);
-            const int d_ilo = dom2d.smallEnd(0), d_ihi = dom2d.bigEnd(0);
-            const int d_jlo = dom2d.smallEnd(1), d_jhi = dom2d.bigEnd(1);
-            const bool px = is_per[0], py = is_per[1];
-            const auto arr = imf.array(mfi);
-            ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                const bool ox = (!px && (i < d_ilo || i > d_ihi));
-                const bool oy = (!py && (j < d_jlo || j > d_jhi));
-                if (ox || oy) {
-                    const int ii = ox ? amrex::min(amrex::max(i, v_ilo), v_ihi) : i;
-                    const int jj = oy ? amrex::min(amrex::max(j, v_jlo), v_jhi) : j;
-                    arr(i, j, k) = arr(ii, jj, k);
-                }
-            });
-        }
-    };
-    auto clamp_dom_bndry_2d_r = [&](MultiFab& mf, int l) {
-        const Box dom2d = amrex::makeSlab(geom[l].Domain(), 2, 0);
-        const auto is_per = geom[l].isPeriodic();
-        for (MFIter mfi(mf, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-            const Box& gbx = mfi.growntilebox();
-            const Box& vbx = mfi.validbox();
-            const int v_ilo = vbx.smallEnd(0), v_ihi = vbx.bigEnd(0);
-            const int v_jlo = vbx.smallEnd(1), v_jhi = vbx.bigEnd(1);
-            const int d_ilo = dom2d.smallEnd(0), d_ihi = dom2d.bigEnd(0);
-            const int d_jlo = dom2d.smallEnd(1), d_jhi = dom2d.bigEnd(1);
-            const bool px = is_per[0], py = is_per[1];
-            const auto arr = mf.array(mfi);
-            ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                const bool ox = (!px && (i < d_ilo || i > d_ihi));
-                const bool oy = (!py && (j < d_jlo || j > d_jhi));
-                if (ox || oy) {
-                    const int ii = ox ? amrex::min(amrex::max(i, v_ilo), v_ihi) : i;
-                    const int jj = oy ? amrex::min(amrex::max(j, v_jlo), v_jhi) : j;
-                    arr(i, j, k) = arr(ii, jj, k);
-                }
-            });
-        }
-    };
-
     if (!lmask_lev[lev].empty() && lmask_lev[lev][0]) {
         const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
         if (lev > 0 && !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
-            const IntVect ngv_c = lmask_lev[lev-1][0]->nGrowVect();
-            MultiFab crse_lm(lmask_lev[lev-1][0]->boxArray(), lmask_lev[lev-1][0]->DistributionMap(), 1, ngv_c);
-            for (MFIter mfi(crse_lm, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-                const Box& gbx = mfi.growntilebox();
-                const auto src = lmask_lev[lev-1][0]->const_array(mfi);
-                const auto dst = crse_lm.array(mfi);
-                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                    dst(i, j, k) = static_cast<Real>(src(i, j, k));
-                });
-            }
-            crse_lm.FillBoundary(geom[lev-1].periodicity());
-            MultiFab fine_lm(ba2d[lev], dm, 1, ngv_f);
-            fine_lm.setVal(static_cast<Real>(solverChoice.is_land[lev]));
-            InterpFromCoarseLevel(fine_lm, ngv_f, IntVect(0,0,0),
-                                  crse_lm, 0, 0, 1,
-                                  geom[lev-1], geom[lev],
-                                  refRatio(lev-1), &pc_interp,
-                                  domain_bcs_type, BCVars::cons_bc);
-            fine_lm.FillBoundary(geom[lev].periodicity());
-            for (MFIter mfi(*lmask_lev[lev][0], TilingIfNotGPU()); mfi.isValid(); ++mfi) {
-                const Box& gbx = mfi.growntilebox();
-                const auto src = fine_lm.const_array(mfi);
-                const auto dst = lmask_lev[lev][0]->array(mfi);
-                ParallelFor(gbx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
-                    dst(i, j, k) = (src(i, j, k) > Real(0.5)) ? 1 : 0;
-                });
-            }
+            erf_surface_ghost::interp_coarse_lmask_to_fine(
+                *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+                geom[lev-1], geom[lev], refRatio(lev-1),
+                domain_bcs_type, solverChoice.is_land[lev]);
         }
         if (old_lmask) {
             const IntVect src_ng = (lev == 0) ? ngv_f : IntVect(0,0,0);
@@ -961,7 +858,7 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
                                             geom[lev].periodicity());
         }
         lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
-        clamp_dom_bndry_2d_i(*lmask_lev[lev][0], lev);
+        erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*lmask_lev[lev][0], geom[lev]);
     }
 
     // Clear or remap ALL resident 2D SST/TSK arrays independently of whether
@@ -1006,13 +903,7 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
                                           IntVect(0,0,0), ngv,
                                           geom[lev].periodicity());
             tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
-            clamp_dom_bndry_2d_r(*tsk_lev[lev][0], lev);
-        }
-        for (auto& sp : sst_lev[lev]) {
-            if (sp) { clamp_dom_bndry_2d_r(*sp, lev); }
-        }
-        for (auto& tp : tsk_lev[lev]) {
-            if (tp) { clamp_dom_bndry_2d_r(*tp, lev); }
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][0], geom[lev]);
         }
     } else {
         // Level 0 regrid: remap resident 2D SST/TSK arrays onto (ba2d[0], dm),
@@ -1024,7 +915,7 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
             auto remapped = std::make_unique<MultiFab>(ba2d[0], dm, 1, ngv);
             remapped->ParallelCopy(*mf_ptr, 0, 0, 1, ngv, ngv, geom[0].periodicity());
             remapped->FillBoundary(geom[0].periodicity());
-            clamp_dom_bndry_2d_r(*remapped, 0);
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*remapped, geom[0]);
             mf_ptr = std::move(remapped);
         };
         for (int n = 0; n < static_cast<int>(sst_lev[0].size()); n++) {
