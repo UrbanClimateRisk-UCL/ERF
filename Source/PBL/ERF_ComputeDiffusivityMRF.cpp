@@ -720,15 +720,14 @@ ComputeDiffusivityMRF (const MultiFab& xvel,
                 const Real wstar = wstar_arr(i, j, 0);
 
                 if (SFCFLG) {
-                    // K-profile: K = rho * wstar * kappa * zrel * (1 - zrel/pblh_rel)^2
+                    // K-profile: K = rho * wstar * kappa * z_agl * (1 - z_agl/pblh)^2
                     // WRF Reference: module_bl_mrf.F L976-978
-                    const Real z_sfc = (use_terrain_fitted_coords)
-                                     ? Compute_Zrel_AtCellCenter(i, j, klo, z_nd_arr)
-                                     : Real(0);
-                    const Real zrel = zval - z_sfc;
-                    const Real pblh = pblh_corr_arr(i, j, 0);
-                    const Real pblh_rel = pblh - z_sfc;
-                    const Real zfac = amrex::max(Real(1) - zrel / pblh_rel, Real(1.0e-8));
+                    // Both zval (Compute_Zrel_AtCellCenter) and pblh (pblh_corr_arr)
+                    // are already metres above ground level; subtracting z_1 a second
+                    // time produced 0/0 NaN at pblh == z_1 and K(klo) == 0 everywhere.
+                    const Real zrel = amrex::max(zval, Real(0));
+                    const Real pblh = amrex::max(pblh_corr_arr(i, j, 0), Real(1.0e-6));
+                    const Real zfac = amrex::max(Real(1) - zrel / pblh, Real(1.0e-8));
 
                     K_turb(i, j, k, EddyDiff::Mom_v)   = rho * wstar * KAPPA * zrel * zfac * zfac;
                     K_turb(i, j, k, EddyDiff::Theta_v) = K_turb(i, j, k, EddyDiff::Mom_v) / Prt;

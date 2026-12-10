@@ -72,9 +72,18 @@ rebalance_columns (MultiFab& rho,
                 qt_hi = qt_arr(i,j,klo);
                 qv_hi = qv_arr(i,j,klo);
                 Th_hi = th_arr(i,j,klo);
-                P_hi  = p_0;
-                T_hi  = getTgivenPandTh(P_hi, Th_hi, RdoCp_d);
-                R_hi  = getRhogivenThetaPress(Th_hi, P_hi, RdoCp_d, qv_hi);
+                if (maintain_Th) {
+                    P_hi  = p_0;
+                    T_hi  = getTgivenPandTh(P_hi, Th_hi, RdoCp_d);
+                    R_hi  = getRhogivenThetaPress(Th_hi, P_hi, RdoCp_d, qv_hi);
+                } else {
+                    const Real P_orig = (rho_arr(i,j,klo) > zero)
+                                      ? getPgivenRTh(rho_arr(i,j,klo) * Th_hi, qv_hi)
+                                      : p_0;
+                    T_hi  = getTgivenPandTh(P_orig, Th_hi, RdoCp_d);
+                    P_hi  = P_orig;
+                    R_hi  = getRhogivenTandPress(T_hi, P_hi, qv_hi);
+                }
                 rho_tot_hi = R_hi * (one + qt_hi);
                 F = P_hi + myhalf*rho_tot_hi*grav*dz + C;
 
@@ -116,8 +125,17 @@ rebalance_columns (MultiFab& rho,
               qt_hi = qt_arr(i,j,k);
               qv_hi = qv_arr(i,j,k);
               Th_hi = th_arr(i,j,k);
-              T_hi  = getTgivenPandTh(P_hi, Th_hi, RdoCp_d);
-              R_hi  = getRhogivenThetaPress(Th_hi, P_hi, RdoCp_d, qv_hi);
+              if (maintain_Th) {
+                  T_hi  = getTgivenPandTh(P_hi, Th_hi, RdoCp_d);
+                  R_hi  = getRhogivenThetaPress(Th_hi, P_hi, RdoCp_d, qv_hi);
+              } else {
+                  // Preserve cell k's original temperature from its own pre-rebalance
+                  // (rho_k, theta_k, qv_k), not level k-1's pressure P_lo.
+                  const Real P_orig = getPgivenRTh(rho_arr(i,j,k) * Th_hi, qv_hi);
+                  T_hi  = getTgivenPandTh(P_orig, Th_hi, RdoCp_d);
+                  P_hi  = P_orig;
+                  R_hi  = getRhogivenTandPress(T_hi, P_hi, qv_hi);
+              }
               rho_tot_hi = R_hi * (one + qt_hi);
               F = P_hi + myhalf*rho_tot_hi*grav*dz + C;
 

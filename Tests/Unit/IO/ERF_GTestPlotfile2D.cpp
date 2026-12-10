@@ -685,6 +685,28 @@ TEST(NearSurfaceDiagnostics, NativeBundleValidationRejectsInvalidComponents)
         NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, 305.0, 0.003, 1.2}));
     EXPECT_FALSE(native_bundle_temperature_is_valid(
         NativeBundle{300.0, 280.0, 0.004, 0.001, 0.5, 305.0, 0.003, lsm_undefined}));
+
+    // Bare ground / leafless winter (fveg == 0): Noah-MP sets T2MVXY = 0.0;
+    // inactive vegetated tile must not trigger fallback or contaminate blend.
+    const NativeBundle bare_zero_veg{0.0, 315.0, 0.0, 0.002, 0.0, lsm_undefined, lsm_undefined, 0.0};
+    EXPECT_TRUE(native_bundle_is_valid(bare_zero_veg));
+    const auto bare_zero_agg = aggregate_native_bundle(bare_zero_veg);
+    EXPECT_NEAR(bare_zero_agg.temperature, 315.0, diagnostic_test_tolerance(315.0));
+    EXPECT_NEAR(bare_zero_agg.mixing_ratio, 0.002, diagnostic_test_tolerance(0.002));
+
+    // Full canopy (fveg == 1): inactive bare tile may be zero or undefined.
+    const NativeBundle full_veg_zero_bare{298.0, 0.0, 0.011, lsm_undefined, 1.0, lsm_undefined, lsm_undefined, 0.0};
+    EXPECT_TRUE(native_bundle_is_valid(full_veg_zero_bare));
+    const auto full_veg_agg = aggregate_native_bundle(full_veg_zero_bare);
+    EXPECT_NEAR(full_veg_agg.temperature, 298.0, diagnostic_test_tolerance(298.0));
+    EXPECT_NEAR(full_veg_agg.mixing_ratio, 0.011, diagnostic_test_tolerance(0.011));
+
+    // Pure urban (f_urb == 1): inactive rural tiles may be zero or undefined.
+    const NativeBundle pure_urb_zero_rural{0.0, 0.0, lsm_undefined, lsm_undefined, 0.0, 307.0, 0.005, 1.0};
+    EXPECT_TRUE(native_bundle_is_valid(pure_urb_zero_rural));
+    const auto pure_urb_agg = aggregate_native_bundle(pure_urb_zero_rural);
+    EXPECT_NEAR(pure_urb_agg.temperature, 307.0, diagnostic_test_tolerance(307.0));
+    EXPECT_NEAR(pure_urb_agg.mixing_ratio, 0.005, diagnostic_test_tolerance(0.005));
 }
 
 // Motivation: End-to-end near_surface_diagnostics::fill() must not silently
