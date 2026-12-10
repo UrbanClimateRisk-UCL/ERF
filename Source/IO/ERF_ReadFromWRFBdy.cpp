@@ -551,12 +551,15 @@ convert_wrfbdy_data (const int itime,
               rho_tot_lo = R_lo * (one + qt_lo);
               C  = -P_lo + myhalf*rho_tot_lo*grav*dz;
 
-              // Initial guess and residual
+              // Initial guess and residual: preserve cell k's original temperature T_k
+              // derived from its own remapped (rho_k, theta_k, qv_k), not level k-1's P_lo.
               qt_hi = bdy_qv_int(i,j,k);
               qv_hi = bdy_qv_int(i,j,k);
               Th_hi = bdy_t_int(i,j,k);
-              T_hi  = getTgivenPandTh(P_hi, Th_hi, RdoCp_d);
-              R_hi  = getRhogivenThetaPress(Th_hi, P_hi, RdoCp_d, qv_hi);
+              const Real P_orig = getPgivenRTh(bdy_r_int(i,j,k) * Th_hi, qv_hi);
+              T_hi  = getTgivenPandTh(P_orig, Th_hi, RdoCp_d);
+              P_hi  = P_orig;
+              R_hi  = getRhogivenTandPress(T_hi, P_hi, qv_hi);
               rho_tot_hi = R_hi * (one + qt_hi);
               F = P_hi + myhalf*rho_tot_hi*grav*dz + C;
 

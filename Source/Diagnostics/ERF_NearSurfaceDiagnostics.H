@@ -88,39 +88,47 @@ bool native_bundle_is_valid (const NativeBundle& bundle) noexcept
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_temperature_is_valid (const NativeBundle& bundle) noexcept
 {
-    if (!native_bundle_urban_fraction_is_valid(bundle)) {
+    if (!native_bundle_urban_fraction_is_valid(bundle) ||
+        !native_bundle_vegetation_fraction_is_valid(bundle)) {
         return false;
     }
-    const bool urban_ok = (bundle.urban_fraction == amrex::Real(0.0)) ||
+    const amrex::Real fu = bundle.urban_fraction;
+    const amrex::Real f  = bundle.vegetation_fraction;
+    const bool urban_ok = (fu == amrex::Real(0.0)) ||
                           (valid_noahmp_component(bundle.temperature_urban) &&
                            bundle.temperature_urban > amrex::Real(0.0));
-    return urban_ok &&
-           valid_noahmp_component(bundle.temperature_vegetated) &&
-           valid_noahmp_component(bundle.temperature_bare) &&
-           bundle.temperature_vegetated > amrex::Real(0.0) &&
-           bundle.temperature_bare > amrex::Real(0.0) &&
-           valid_noahmp_component(bundle.vegetation_fraction) &&
-           bundle.vegetation_fraction >= amrex::Real(0.0) &&
-           bundle.vegetation_fraction <= amrex::Real(1.0);
+    // Noah-MP sets inactive tile diagnostics (e.g. T2MVXY when FVEG == 0 on
+    // bare ground or leafless winter cells) to zero; validate only active tiles.
+    const bool veg_ok   = (f == amrex::Real(0.0)) ||
+                          (valid_noahmp_component(bundle.temperature_vegetated) &&
+                           bundle.temperature_vegetated > amrex::Real(0.0));
+    const bool bare_ok  = (f == amrex::Real(1.0)) ||
+                          (valid_noahmp_component(bundle.temperature_bare) &&
+                           bundle.temperature_bare > amrex::Real(0.0));
+    const bool rural_ok = (fu == amrex::Real(1.0)) || (veg_ok && bare_ok);
+    return urban_ok && rural_ok;
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool native_bundle_mixing_ratio_is_valid (const NativeBundle& bundle) noexcept
 {
-    if (!native_bundle_urban_fraction_is_valid(bundle)) {
+    if (!native_bundle_urban_fraction_is_valid(bundle) ||
+        !native_bundle_vegetation_fraction_is_valid(bundle)) {
         return false;
     }
-    const bool urban_ok = (bundle.urban_fraction == amrex::Real(0.0)) ||
+    const amrex::Real fu = bundle.urban_fraction;
+    const amrex::Real f  = bundle.vegetation_fraction;
+    const bool urban_ok = (fu == amrex::Real(0.0)) ||
                           (valid_noahmp_component(bundle.mixing_ratio_urban) &&
                            bundle.mixing_ratio_urban >= amrex::Real(0.0));
-    return urban_ok &&
-           valid_noahmp_component(bundle.mixing_ratio_vegetated) &&
-           valid_noahmp_component(bundle.mixing_ratio_bare) &&
-           valid_noahmp_component(bundle.vegetation_fraction) &&
-           bundle.mixing_ratio_vegetated >= amrex::Real(0.0) &&
-           bundle.mixing_ratio_bare >= amrex::Real(0.0) &&
-           bundle.vegetation_fraction >= amrex::Real(0.0) &&
-           bundle.vegetation_fraction <= amrex::Real(1.0);
+    const bool veg_ok   = (f == amrex::Real(0.0)) ||
+                          (valid_noahmp_component(bundle.mixing_ratio_vegetated) &&
+                           bundle.mixing_ratio_vegetated >= amrex::Real(0.0));
+    const bool bare_ok  = (f == amrex::Real(1.0)) ||
+                          (valid_noahmp_component(bundle.mixing_ratio_bare) &&
+                           bundle.mixing_ratio_bare >= amrex::Real(0.0));
+    const bool rural_ok = (fu == amrex::Real(1.0)) || (veg_ok && bare_ok);
+    return urban_ok && rural_ok;
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -135,15 +143,23 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 NativeAggregate aggregate_native_bundle (const NativeBundle& bundle) noexcept
 {
     const amrex::Real f = bundle.vegetation_fraction;
-    amrex::Real temp = f * bundle.temperature_vegetated +
-                       (amrex::Real(1.0)-f) * bundle.temperature_bare;
-    amrex::Real qv = f * bundle.mixing_ratio_vegetated +
-                     (amrex::Real(1.0)-f) * bundle.mixing_ratio_bare;
+    const amrex::Real fu = (valid_noahmp_component(bundle.urban_fraction) &&
+                            bundle.urban_fraction >= amrex::Real(0.0) &&
+                            bundle.urban_fraction <= amrex::Real(1.0))
+                           ? bundle.urban_fraction : amrex::Real(0.0);
 
-    if (valid_noahmp_component(bundle.urban_fraction) &&
-        bundle.urban_fraction > amrex::Real(0.0) &&
-        bundle.urban_fraction <= amrex::Real(1.0)) {
-        const amrex::Real fu = bundle.urban_fraction;
+    amrex::Real temp = amrex::Real(0.0);
+    amrex::Real qv   = amrex::Real(0.0);
+    if (fu < amrex::Real(1.0)) {
+        const amrex::Real tv  = (f > amrex::Real(0.0)) ? bundle.temperature_vegetated  : amrex::Real(0.0);
+        const amrex::Real tb  = (f < amrex::Real(1.0)) ? bundle.temperature_bare       : amrex::Real(0.0);
+        const amrex::Real qvv = (f > amrex::Real(0.0)) ? bundle.mixing_ratio_vegetated : amrex::Real(0.0);
+        const amrex::Real qvb = (f < amrex::Real(1.0)) ? bundle.mixing_ratio_bare      : amrex::Real(0.0);
+        temp = f * tv  + (amrex::Real(1.0) - f) * tb;
+        qv   = f * qvv + (amrex::Real(1.0) - f) * qvb;
+    }
+
+    if (fu > amrex::Real(0.0)) {
         if (valid_noahmp_component(bundle.temperature_urban) &&
             bundle.temperature_urban > amrex::Real(0.0)) {
             temp = (amrex::Real(1.0) - fu) * temp + fu * bundle.temperature_urban;
