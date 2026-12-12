@@ -136,7 +136,11 @@ class NullSurf {
 
     virtual
     bool
-    Get_Update_Status () { return false; }
+    Get_Update_Status () const { return false; }
+
+    virtual
+    void
+    Set_Update_Status (bool /*updated*/) { }
 
     // Scalar LSM step counter (NoahMP itimestep). Persisted in checkpoint so
     // the LSM substepping schedule survives restart. 0 means "uninitialized".
@@ -156,7 +160,7 @@ class NullSurf {
 
     virtual
     void
-    Read_Lsm_Restart (const std::string& /*dir*/) { }
+    Read_Lsm_Restart (const std::string& /*dir*/, bool /*strict*/ = false) { }
 
     // Urban canopy status (SLUCM active on this level) and per-level land-file
     // presence; used to enforce SLUCM fine-level and urb_frac sync contracts.

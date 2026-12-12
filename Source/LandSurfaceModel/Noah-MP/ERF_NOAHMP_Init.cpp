@@ -106,6 +106,17 @@ NOAHMP::Init (const int& lev,
     // value the parent used via Lsm_Data_Size()); namelist NSOIL asserted below.
     m_ensure_nsoil_resolved();
 
+    // Parse radiation orbital override parameters so Noah-MP/SLUCM uses the exact
+    // same solar declination policy as ERF_Radiation (continuous USNO by default,
+    // Berger when explicit fixed-orbit overrides are supplied).
+    {
+        ParmParse pp_rad("erf");
+        m_fixed_orbital_year = (pp_rad.query("rad_orbital_year", m_orbital_year) && (m_orbital_year >= 0));
+        pp_rad.query("rad_orbital_eccentricity", m_orbital_eccen);
+        pp_rad.query("rad_orbital_obliquity"   , m_orbital_obliq);
+        pp_rad.query("rad_orbital_mvelp"       , m_orbital_mvelp);
+    }
+
     // The fixed 2D fields are identity-mapped; their names mirror the enum order.
     LsmDataMap.resize(m_lsm_data_size);
     LsmDataName.resize(m_lsm_data_size);

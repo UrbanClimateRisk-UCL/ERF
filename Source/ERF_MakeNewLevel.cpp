@@ -14,6 +14,7 @@
 
 #include "ERF.H"
 #include "ERF_Utils.H"
+#include "ERF_SurfaceGhostUtils.H"
 #include "ERF_ProbCommon.H"
 
 using namespace amrex;
@@ -479,6 +480,17 @@ ERF::MakeNewLevelFromCoarse (int lev, Real time, const BoxArray& ba,
     //
     FillCoarsePatch(lev, time);
 
+    // Interpolate coastal landmask from coarser level (valid + coarse-fine +
+    // non-periodic physical-boundary ghosts consumed by SurfaceLayer/MOST) before
+    // Interp2DArrays so dynamically created fine levels never see uniform is_land ghosts.
+    if (lev > 0 && !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
+        !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+        erf_surface_ghost::interp_coarse_lmask_to_fine(
+            *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+            geom[lev-1], geom[lev], refRatio(lev-1),
+            domain_bcs_type, solverChoice.is_land[lev]);
+    }
+
     //
     // Interpolate the 2D arrays at the lower boundary
     // Note that ba2d is constructed already in init_stuff, but we have not yet defined dmap[lev]
@@ -640,6 +652,18 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     MultiFab temp_base_state;
 
     std::unique_ptr<MultiFab> temp_zphys_nd;
+
+    // Preserve existing coastal landmask, static TSK[0], and (on lev == 0)
+    // WRF RealBC base metrics before init_stuff reallocates them.
+    std::unique_ptr<iMultiFab> old_lmask =
+        (!lmask_lev[lev].empty() && lmask_lev[lev][0]) ? std::move(lmask_lev[lev][0]) : nullptr;
+    std::unique_ptr<MultiFab> old_tsk0 =
+        (!tsk_lev[lev].empty() && tsk_lev[lev][0]) ? std::move(tsk_lev[lev][0]) : nullptr;
+    std::unique_ptr<MultiFab> old_wrf_C1H  = (lev == 0 && wrf_C1H)  ? std::move(wrf_C1H)  : nullptr;
+    std::unique_ptr<MultiFab> old_wrf_C2H  = (lev == 0 && wrf_C2H)  ? std::move(wrf_C2H)  : nullptr;
+    std::unique_ptr<MultiFab> old_wrf_RDNW = (lev == 0 && wrf_RDNW) ? std::move(wrf_RDNW) : nullptr;
+    std::unique_ptr<MultiFab> old_wrf_MUB  = (lev == 0 && wrf_MUB)  ? std::move(wrf_MUB)  : nullptr;
+    std::unique_ptr<MultiFab> old_wrf_PHB  = (lev == 0 && wrf_PHB)  ? std::move(wrf_PHB)  : nullptr;
 
     //********************************************************************************************
     // This allocates all kinds of things, including but not limited to: solution arrays,
@@ -816,36 +840,109 @@ ERF::RemakeLevel (int lev, Real time, const BoxArray& ba, const DistributionMapp
     // Initialize the 2D data structures
     // ********************************************************************************************
     // NOTE: 2D MFs must be filled before SurfaceLayer is defined since SL class uses sst/tsk
-    // Clear the 2D arrays
-    if (sst_lev[lev][0]) {
-        for (int n = 0; n < sst_lev[lev].size(); n++) {
-            sst_lev[lev][n].reset();
+    // Restore/remap the coastal landmask (valid + coarse-fine + physical-boundary
+    // ghosts consumed by SurfaceLayer/MOST) BEFORE Interp2DArrays so water SST
+    // validation and MOST never see uniform solverChoice.is_land[lev] from init_stuff.
+    if (!lmask_lev[lev].empty() && lmask_lev[lev][0]) {
+        const IntVect ngv_f = lmask_lev[lev][0]->nGrowVect();
+        if (lev > 0 && !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+            erf_surface_ghost::interp_coarse_lmask_to_fine(
+                *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+                geom[lev-1], geom[lev], refRatio(lev-1),
+                domain_bcs_type, solverChoice.is_land[lev]);
         }
-    }
-    if (tsk_lev[lev][0]) {
-        for (int n = 0; n < tsk_lev[lev].size(); n++) {
-            tsk_lev[lev][n].reset();
+        if (old_lmask) {
+            const IntVect src_ng = (lev == 0) ? ngv_f : IntVect(0,0,0);
+            lmask_lev[lev][0]->ParallelCopy(*old_lmask, 0, 0, 1,
+                                            src_ng, ngv_f,
+                                            geom[lev].periodicity());
         }
-    }
-    if (lat_m[lev]) {
-        lat_m[lev].reset();
-    }
-    if (lon_m[lev]) {
-        lon_m[lev].reset();
-    }
-    if (sinPhi_m[lev]) {
-        sinPhi_m[lev].reset();
-    }
-    if (cosPhi_m[lev]) {
-        cosPhi_m[lev].reset();
+        lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+        erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*lmask_lev[lev][0], geom[lev]);
     }
 
-    //
-    // Interpolate the 2D arrays at the lower boundary. We assume that since we created
-    //     them by interpolation it is ok just to recreate them by interpolation.
-    // Note that ba2d is constructed already in init_stuff, but we have not yet defined dmap[lev]
-    //     so we must explicitly pass dm.
-    Interp2DArrays(lev,ba2d[lev],dm);
+    // Clear or remap ALL resident 2D SST/TSK arrays independently of whether
+    // record [0] is still resident (bounded wrflow residency evicts old records).
+    if (lev > 0) {
+        bool any_sst = false;
+        for (const auto& sp : sst_lev[lev]) { if (sp) { any_sst = true; break; } }
+        if (any_sst) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(sst_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_sst_ptr(lev, n, nullptr); }
+                sst_lev[lev][n].reset();
+            }
+        }
+        bool any_tsk = (old_tsk0 != nullptr);
+        for (const auto& tp : tsk_lev[lev]) { if (tp) { any_tsk = true; break; } }
+        if (any_tsk) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(tsk_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_tsk_ptr(lev, n, nullptr); }
+                tsk_lev[lev][n].reset();
+            }
+        }
+        if (lat_m[lev]) { lat_m[lev].reset(); }
+        if (lon_m[lev]) { lon_m[lev].reset(); }
+        if (sinPhi_m[lev]) { sinPhi_m[lev].reset(); }
+        if (cosPhi_m[lev]) { cosPhi_m[lev].reset(); }
+
+        // Interpolate the 2D arrays at the lower boundary onto (ba2d[lev], dm).
+        Interp2DArrays(lev, ba2d[lev], dm);
+
+        // Preserve any native fine-resolution static TSK[0] on overlapping cells
+        // (including interior ghosts) and clamp physical-domain boundary ghosts.
+        if (old_tsk0) {
+            if (tsk_lev[lev].empty()) { tsk_lev[lev].resize(1); }
+            auto ngv = old_tsk0->nGrowVect(); ngv[2] = 0;
+            if (!tsk_lev[lev][0]) {
+                tsk_lev[lev][0] = std::make_unique<MultiFab>(ba2d[lev], dm, 1, ngv);
+                tsk_lev[lev][0]->setVal(zero);
+            }
+            tsk_lev[lev][0]->ParallelCopy(*old_tsk0, 0, 0, 1,
+                                          IntVect(0,0,0), ngv,
+                                          geom[lev].periodicity());
+            tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][0], geom[lev]);
+        }
+    } else {
+        // Level 0 regrid: remap resident 2D SST/TSK arrays onto (ba2d[0], dm),
+        // preserving valid cells, interior ghosts, and physical-boundary ghosts.
+        amrex::Gpu::streamSynchronize();
+        auto remap_lev0_2d = [&](std::unique_ptr<MultiFab>& mf_ptr) {
+            if (!mf_ptr) { return; }
+            auto ngv = mf_ptr->nGrowVect(); ngv[2] = 0;
+            auto remapped = std::make_unique<MultiFab>(ba2d[0], dm, 1, ngv);
+            remapped->ParallelCopy(*mf_ptr, 0, 0, 1, ngv, ngv, geom[0].periodicity());
+            remapped->FillBoundary(geom[0].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*remapped, geom[0]);
+            mf_ptr = std::move(remapped);
+        };
+        for (int n = 0; n < static_cast<int>(sst_lev[0].size()); n++) {
+            remap_lev0_2d(sst_lev[0][n]);
+        }
+        if (old_tsk0) {
+            if (tsk_lev[0].empty()) { tsk_lev[0].resize(1); }
+            remap_lev0_2d(old_tsk0);
+            tsk_lev[0][0] = std::move(old_tsk0);
+        }
+        for (int n = 1; n < static_cast<int>(tsk_lev[0].size()); n++) {
+            remap_lev0_2d(tsk_lev[0][n]);
+        }
+        // Remap WRF RealBC vertical/base metrics onto the new lev-0 BoxArray/DM
+        // so regrid_level_0_on_restart does not leave them uninitialised for wrfbdy.
+        auto copy_back_wrf = [&](std::unique_ptr<MultiFab>& dst, const std::unique_ptr<MultiFab>& src) {
+            if (!dst || !src) { return; }
+            const IntVect ng = dst->nGrowVect();
+            dst->ParallelCopy(*src, 0, 0, dst->nComp(), ng, ng, geom[0].periodicity());
+            dst->FillBoundary(geom[0].periodicity());
+        };
+        copy_back_wrf(wrf_C1H,  old_wrf_C1H);
+        copy_back_wrf(wrf_C2H,  old_wrf_C2H);
+        copy_back_wrf(wrf_RDNW, old_wrf_RDNW);
+        copy_back_wrf(wrf_MUB,  old_wrf_MUB);
+        copy_back_wrf(wrf_PHB,  old_wrf_PHB);
+    }
 
     // ********************************************************************************************
     // Update the SurfaceLayer arrays at this level
@@ -928,14 +1025,26 @@ ERF::ClearLevel (int lev)
     }
 
     // Clears the 2D arrays
-    if (sst_lev[lev][0]) {
-        for (int n = 0; n < sst_lev[lev].size(); n++) {
-            sst_lev[lev][n].reset();
+    // Clear ALL resident 2D SST/TSK arrays independently of whether record [0]
+    // is still resident (bounded wrflow residency evicts old records including [0]).
+    {
+        bool any_sst = false;
+        for (const auto& sp : sst_lev[lev]) { if (sp) { any_sst = true; break; } }
+        if (any_sst) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(sst_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_sst_ptr(lev, n, nullptr); }
+                sst_lev[lev][n].reset();
+            }
         }
-    }
-    if (tsk_lev[lev][0]) {
-        for (int n = 0; n < tsk_lev[lev].size(); n++) {
-            tsk_lev[lev][n].reset();
+        bool any_tsk = false;
+        for (const auto& tp : tsk_lev[lev]) { if (tp) { any_tsk = true; break; } }
+        if (any_tsk) {
+            amrex::Gpu::streamSynchronize();
+            for (int n = 0; n < static_cast<int>(tsk_lev[lev].size()); n++) {
+                if (m_SurfaceLayer) { m_SurfaceLayer->update_tsk_ptr(lev, n, nullptr); }
+                tsk_lev[lev][n].reset();
+            }
         }
     }
     if (lat_m[lev]) {

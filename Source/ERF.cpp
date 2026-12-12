@@ -16,6 +16,7 @@
 
 #include "ERF_EpochTime.H"
 #include "ERF_Utils.H"
+#include "ERF_SurfaceGhostUtils.H"
 #include "ERF_TerrainMetrics.H"
 #include "ERF_SrcHeaders.H"
 //#include "ERF_BuoyancyUtils.H"
@@ -81,12 +82,14 @@ int ERF::last_plot3d_file_step_1 = -1;
 int ERF::last_plot3d_file_step_2 = -1;
 int ERF::last_plot2d_file_step_1 = -1;
 int ERF::last_plot2d_file_step_2 = -1;
+int ERF::last_plot_lsm_file_step = -1;
 int ERF::last_check_file_step    = -1;
 
 double ERF::last_plot3d_file_time_1 = 0.0;
 double ERF::last_plot3d_file_time_2 = 0.0;
 double ERF::last_plot2d_file_time_1 = 0.0;
 double ERF::last_plot2d_file_time_2 = 0.0;
+double ERF::last_plot_lsm_file_time = 0.0;
 double ERF::last_check_file_time    = 0.0;
 
 bool ERF::plot_file_on_restart = true;
@@ -232,17 +235,36 @@ ERF::Evolve ()
 void
 ERF::WriteAtIntermediateTime(int step, double cur_time)
 {
+    const bool has_explicit_lsm_cadence = (m_plot_lsm_int > 0 || m_plot_lsm_per > zero);
+    bool wrote_native_lsm = false;
     if (writeNow(cur_time, step+1, m_plot3d_int_1, m_plot3d_per_1, dt[0], last_plot3d_file_time_1)) {
         last_plot3d_file_step_1 = step+1;
         Write3DPlotFile(1,plotfile3d_type_1,plot3d_var_names_1);
-        for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, step+1);}
+        if (!has_explicit_lsm_cadence) {
+            for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, step+1);}
+            wrote_native_lsm = true;
+            last_plot_lsm_file_step = step+1;
+        }
         if (m_plot3d_per_1 > zero) {last_plot3d_file_time_1 += m_plot3d_per_1;}
     }
     if (writeNow(cur_time, step+1, m_plot3d_int_2, m_plot3d_per_2, dt[0], last_plot3d_file_time_2)) {
         last_plot3d_file_step_2 = step+1;
         Write3DPlotFile(2,plotfile3d_type_2,plot3d_var_names_2);
-        for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, step+1);}
+        if (!has_explicit_lsm_cadence && !wrote_native_lsm) {
+            for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, step+1);}
+            wrote_native_lsm = true;
+            last_plot_lsm_file_step = step+1;
+        }
         if (m_plot3d_per_2 > zero) {last_plot3d_file_time_2 += m_plot3d_per_2;}
+    }
+
+    if (writeNow(cur_time, step+1, m_plot_lsm_int, m_plot_lsm_per, dt[0], last_plot_lsm_file_time)) {
+        if (!wrote_native_lsm) {
+            for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, step+1);}
+            wrote_native_lsm = true;
+        }
+        last_plot_lsm_file_step = step+1;
+        if (m_plot_lsm_per > zero) {last_plot_lsm_file_time += m_plot_lsm_per;}
     }
 
     if (writeNow(cur_time, step+1, m_plot2d_int_1, m_plot2d_per_1, dt[0], last_plot2d_file_time_1)) {
@@ -291,6 +313,11 @@ ERF::WriteAtFinalTime()
     if ( (m_plot2d_int_2 > 0 || m_plot2d_per_2 > zero) && istep[0] > last_plot2d_file_step_2) {
         Write2DPlotFile(2,plotfile2d_type_2,plot2d_var_names_2);
         if (m_plot2d_per_2 > zero) {last_plot2d_file_time_2 += m_plot2d_per_2;}
+    }
+    if ( (m_plot_lsm_int > 0 || m_plot_lsm_per > zero) && istep[0] > last_plot_lsm_file_step ) {
+        for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, istep[0]);}
+        last_plot_lsm_file_step = istep[0];
+        if (m_plot_lsm_per > zero) {last_plot_lsm_file_time += m_plot_lsm_per;}
     }
 
     for (int i = 0; i < m_subvol_int.size(); i++) {
@@ -668,8 +695,17 @@ ERF::InitData_post ()
                                                        bdy_data_xlo,bdy_data_xhi,bdy_data_ylo,bdy_data_yhi,
                                                        start_bdy_time, final_bdy_time);
 
-            double time_since_start_bdy = t_new[0] + start_time - start_bdy_time;
-            int n_time_old = static_cast<int>(time_since_start_bdy /  bdy_time_interval);
+            double t_cur = t_new[0] + start_time;
+            if (m_fail_on_forcing_exhaustion &&
+                (t_cur < start_bdy_time - 1.0e-6 || t_cur > final_bdy_time + 1.0e-6)) {
+                amrex::Abort("ERF restart: simulation time " + std::to_string(t_cur) +
+                             " outside wrfbdy coverage [" + std::to_string(start_bdy_time) + ", " +
+                             std::to_string(final_bdy_time) + "].");
+            }
+            double time_since_start_bdy = std::max(0.0, t_cur - start_bdy_time);
+            int n_time_old = std::min(static_cast<int>(time_since_start_bdy / bdy_time_interval),
+                                      static_cast<int>(bdy_data_xlo.size()) - 1);
+            m_bdy_last_cleared = std::max(1, n_time_old);
             MultiFab r_hse(base_state[0], make_alias, BaseState::r0_comp, 1);
             Array<MultiFab*, AMREX_SPACEDIM> area_vec = {ax[0].get(), ay[0].get(), az[0].get()};
 
@@ -703,14 +739,24 @@ ERF::InitData_post ()
 
         if (!nc_low_file.empty())
         {
+            m_sst_is_physical_kelvin = true;
             low_time_interval = read_times_from_wrflow(nc_low_file, low_data_zlo, start_low_time, final_low_time);
 
             int lev = 0;
             sst_lev[lev].resize(low_data_zlo.size());
             tsk_lev[lev].resize(low_data_zlo.size());
 
-            double time_since_start_low = t_new[0] + start_time - start_low_time;
-            int n_time_old = static_cast<int>(time_since_start_low /  low_time_interval);
+            double t_cur = t_new[0] + start_time;
+            if (m_fail_on_forcing_exhaustion &&
+                (t_cur < start_low_time - 1.0e-6 || t_cur > final_low_time + 1.0e-6)) {
+                amrex::Abort("ERF restart: simulation time " + std::to_string(t_cur) +
+                             " outside wrflow coverage [" + std::to_string(start_low_time) + ", " +
+                             std::to_string(final_low_time) + "].");
+            }
+            double time_since_start_low = std::max(0.0, t_cur - start_low_time);
+            int n_time_old = std::min(static_cast<int>(time_since_start_low / low_time_interval),
+                                      static_cast<int>(low_data_zlo.size()) - 1);
+            m_low_last_cleared = n_time_old;
 
             int ntimes = std::min(n_time_old+3, static_cast<int>(low_data_zlo.size()));
 
@@ -741,7 +787,9 @@ ERF::InitData_post ()
                                sst_lev[lev], tsk_lev[lev],
                                m_SurfaceLayer, low_data_zlo,
                                vars_new[lev][Vars::cons], *mf_PSFC[lev],
-                               solverChoice.rdOcp, lmask_lev[lev][0], use_moist);
+                               solverChoice.rdOcp, lmask_lev[lev][0], use_moist,
+                               m_sst_is_physical_kelvin);
+                propagate_wrflow_sst_to_fine_levels(itime);
             } // itime
         }
 #endif
@@ -1072,6 +1120,17 @@ ERF::InitData_post ()
     // If lev > 0, we need to fill bc's by interpolation from coarser grid
     for (int lev = 1; lev <= finest_level; ++lev)
     {
+        // When a fine level has no native nc_init_file, inherit the coarse coastal
+        // landmask (valid + coarse-fine + non-periodic physical-boundary ghosts)
+        // before Interp2DArrays so water SST checks and SurfaceLayer see water everywhere.
+        if (nc_init_file[lev].empty() &&
+            !lmask_lev[lev].empty() && lmask_lev[lev][0] &&
+            !lmask_lev[lev-1].empty() && lmask_lev[lev-1][0]) {
+            erf_surface_ghost::interp_coarse_lmask_to_fine(
+                *lmask_lev[lev][0], *lmask_lev[lev-1][0],
+                geom[lev-1], geom[lev], refRatio(lev-1),
+                domain_bcs_type, solverChoice.is_land[lev]);
+        }
         Interp2DArrays(lev,ba2d[lev],dmap[lev]);
     } // lev
 
@@ -1141,6 +1200,9 @@ ERF::InitData_post ()
                                                         zero, zero, zero,
 #endif
                                                         eb_ptrs);
+        m_SurfaceLayer->set_wrflow_options(m_sst_is_physical_kelvin,
+                                           m_fail_on_forcing_exhaustion,
+                                           solverChoice.rdOcp);
         // This call will allocate the arrays at each level. If we regrid later, either changing
         // the number of levels or just the grids at each existing level, we will call an update routine
         // to redefine the internal arrays in m_SurfaceLayer.
@@ -1304,6 +1366,12 @@ ERF::InitData_post ()
             Write2DPlotFile(2,plotfile2d_type_2,plot2d_var_names_2);
             if (m_plot2d_per_2 > zero) {last_plot2d_file_time_2 += m_plot2d_per_2;}
             last_plot2d_file_step_2 = istep[0];
+        }
+        if (m_plot_lsm_int > 0 || m_plot_lsm_per > zero)
+        {
+            for (int lev = 0; lev <= finest_level; ++lev) {lsm.Plot(lev, istep[0]);}
+            if (m_plot_lsm_per > zero) {last_plot_lsm_file_time += m_plot_lsm_per;}
+            last_plot_lsm_file_step = istep[0];
         }
         for (int i = 0; i < m_subvol_int.size(); i++) {
             if (m_subvol_int[i] > 0 || m_subvol_per[i] > zero) {
@@ -1514,6 +1582,75 @@ ERF::InitData_post ()
 }
 
 void
+ERF::propagate_wrflow_sst_to_fine_levels (int itime)
+{
+    if (finest_level <= 0) { return; }
+    if (itime < 0 || itime >= static_cast<int>(sst_lev[0].size()) || !sst_lev[0][itime]) { return; }
+
+    for (int lev = 1; lev <= finest_level; ++lev) {
+        if (sst_lev[lev].size() < sst_lev[lev-1].size()) {
+            sst_lev[lev].resize(sst_lev[lev-1].size());
+        }
+        if (!sst_lev[lev-1][itime]) { continue; }
+        auto ngv = sst_lev[lev-1][itime]->nGrowVect(); ngv[2] = 0;
+        // When physical-K wrflow SST is active, always replace any native wrfinput_d02
+        // theta record so fine levels never mix theta record 0 with Kelvin later records.
+        if (!sst_lev[lev][itime] || m_sst_is_physical_kelvin) {
+            if (!sst_lev[lev][itime]) {
+                sst_lev[lev][itime] = std::make_unique<MultiFab>(ba2d[lev], dmap[lev], 1, ngv);
+            }
+            InterpFromCoarseLevel(*sst_lev[lev][itime], ngv, IntVect(0,0,0),
+                                  *sst_lev[lev-1][itime], 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &cell_cons_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+            sst_lev[lev][itime]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*sst_lev[lev][itime], geom[lev]);
+
+            if (m_sst_is_physical_kelvin) {
+                // Validate interpolated fine-level water SST endpoints in [250, 340] K.
+                ReduceOps<ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
+                ReduceData<Real, Real, Real> reduce_data(reduce_op);
+                using ReduceTuple = typename decltype(reduce_data)::Type;
+                for (MFIter mfi(*sst_lev[lev][itime], false); mfi.isValid(); ++mfi) {
+                    Box vbx = mfi.validbox();
+                    const auto s_arr  = sst_lev[lev][itime]->const_array(mfi);
+                    const auto lm_arr = (lmask_lev[lev][0]) ? lmask_lev[lev][0]->const_array(mfi)
+                                                            : Array4<const int> {};
+                    reduce_op.eval(vbx, reduce_data,
+                        [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
+                        {
+                            bool is_land = (lm_arr) ? (lm_arr(i, j, k) != 0) : true;
+                            if (!is_land) {
+                                Real v = s_arr(i, j, k);
+                                bool ok = std::isfinite(v);
+                                return {Real(1.0), ok ? v : Real(-1.0e30), ok ? v : Real(1.0e30)};
+                            }
+                            return {Real(0.0), Real(1.0e30), Real(-1.0e30)};
+                        });
+                }
+                ReduceTuple hv = reduce_data.value();
+                Real wcnt = amrex::get<0>(hv);
+                Real wmin = amrex::get<1>(hv);
+                Real wmax = amrex::get<2>(hv);
+                ParallelDescriptor::ReduceRealSum(wcnt);
+                ParallelDescriptor::ReduceRealMin(wmin);
+                ParallelDescriptor::ReduceRealMax(wmax);
+                if (wcnt > Real(0.0) && !(wmin >= Real(250.0) && wmax <= Real(340.0))) {
+                    amrex::Abort("propagate_wrflow_sst_to_fine_levels: invalid fine-level water SST at lev=" +
+                                 std::to_string(lev) + " itime=" + std::to_string(itime) +
+                                 " (min=" + std::to_string(wmin) + " K, max=" + std::to_string(wmax) + " K).");
+                }
+            }
+
+            if (m_SurfaceLayer) {
+                m_SurfaceLayer->update_sst_ptr(lev, itime, sst_lev[lev][itime].get());
+            }
+        }
+    }
+}
+
+void
 ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping& my_dm)
 {
     if (lev == 0) { return; }
@@ -1554,40 +1691,91 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                               refRatio(lev-1), &cell_cons_interp,
                               domain_bcs_type, BCVars::cons_bc);
     }
-    if (sst_lev[lev-1][0]) {
-        if (sst_lev[lev].size() < sst_lev[lev-1].size()) {
-            sst_lev[lev].resize(sst_lev[lev-1].size());
+    {
+        const MultiFab* ref_sst = nullptr;
+        for (const auto& sp : sst_lev[lev-1]) {
+            if (sp) { ref_sst = sp.get(); break; }
         }
+        if (ref_sst) {
+            if (sst_lev[lev].size() < sst_lev[lev-1].size()) {
+                sst_lev[lev].resize(sst_lev[lev-1].size());
+            }
 #ifdef ERF_USE_NETCDF
-        double time_since_start_low = t_new[0] + start_time - start_low_time;
-        int n_time_old = static_cast<int>(time_since_start_low /  low_time_interval);
-        int ntimes_to_interp = std::min(n_time_old+3, static_cast<int>(sst_lev[lev-1].size()));
+            double time_since_start_low = std::max(0.0, t_new[0] + start_time - start_low_time);
+            int n_time_old = (low_time_interval > 0.0 && low_time_interval < 1.0e30)
+                ? std::min(static_cast<int>(time_since_start_low / low_time_interval),
+                           static_cast<int>(sst_lev[lev-1].size()) - 1)
+                : 0;
+            int ntimes_to_interp = std::min(n_time_old+3, static_cast<int>(sst_lev[lev-1].size()));
 #else
-        // TODO: Fix if SST is provided without NETCDF
-        int n_time_old       = 0;
-        int ntimes_to_interp = 1;
+            // TODO: Fix if SST is provided without NETCDF
+            int n_time_old       = 0;
+            int ntimes_to_interp = 1;
 #endif
-        auto ngv = sst_lev[lev-1][0]->nGrowVect(); ngv[2] = 0;
+            auto ngv = ref_sst->nGrowVect(); ngv[2] = 0;
 
-        for (int n = n_time_old; n < ntimes_to_interp; n++) {
-            if (!sst_lev[lev-1][n]) { continue; }
-            if (!sst_lev[lev][n]) {
-                sst_lev[lev][n] = std::make_unique<MultiFab>(my_ba2d,my_dm,1,ngv);
-                InterpFromCoarseLevel(*sst_lev[lev][n], ngv, IntVect(0,0,0), // do not fill ghost cells outside the domain
-                                      *sst_lev[lev-1][n], 0, 0, 1,
-                                      geom[lev-1], geom[lev],
-                                      refRatio(lev-1), &cell_cons_interp,
-                                      domain_bcs_type, BCVars::cons_bc);
+            for (int n = n_time_old; n < ntimes_to_interp; n++) {
+                if (!sst_lev[lev-1][n]) { continue; }
+                if (!sst_lev[lev][n] || m_sst_is_physical_kelvin) {
+                    if (!sst_lev[lev][n]) {
+                        sst_lev[lev][n] = std::make_unique<MultiFab>(my_ba2d,my_dm,1,ngv);
+                    }
+                    InterpFromCoarseLevel(*sst_lev[lev][n], ngv, IntVect(0,0,0), // do not fill ghost cells outside the domain
+                                          *sst_lev[lev-1][n], 0, 0, 1,
+                                          geom[lev-1], geom[lev],
+                                          refRatio(lev-1), &cell_cons_interp,
+                                          domain_bcs_type, BCVars::cons_bc);
+                    sst_lev[lev][n]->FillBoundary(geom[lev].periodicity());
+                    erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*sst_lev[lev][n], geom[lev]);
+
+                    if (m_sst_is_physical_kelvin) {
+                        ReduceOps<ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
+                        ReduceData<Real, Real, Real> reduce_data(reduce_op);
+                        using ReduceTuple = typename decltype(reduce_data)::Type;
+                        for (MFIter mfi(*sst_lev[lev][n], false); mfi.isValid(); ++mfi) {
+                            Box vbx = mfi.validbox();
+                            const auto s_arr  = sst_lev[lev][n]->const_array(mfi);
+                            const auto lm_arr = (lmask_lev[lev][0]) ? lmask_lev[lev][0]->const_array(mfi)
+                                                                    : Array4<const int> {};
+                            reduce_op.eval(vbx, reduce_data,
+                                [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
+                                {
+                                    bool is_land = (lm_arr) ? (lm_arr(i, j, k) != 0) : true;
+                                    if (!is_land) {
+                                        Real v = s_arr(i, j, k);
+                                        bool ok = std::isfinite(v);
+                                        return {Real(1.0), ok ? v : Real(-1.0e30), ok ? v : Real(1.0e30)};
+                                    }
+                                    return {Real(0.0), Real(1.0e30), Real(-1.0e30)};
+                                });
+                        }
+                        ReduceTuple hv = reduce_data.value();
+                        Real wcnt = amrex::get<0>(hv);
+                        Real wmin = amrex::get<1>(hv);
+                        Real wmax = amrex::get<2>(hv);
+                        ParallelDescriptor::ReduceRealSum(wcnt);
+                        ParallelDescriptor::ReduceRealMin(wmin);
+                        ParallelDescriptor::ReduceRealMax(wmax);
+                        if (wcnt > Real(0.0) && !(wmin >= Real(250.0) && wmax <= Real(340.0))) {
+                            amrex::Abort("ERF::Interp2DArrays: invalid fine-level water SST at lev=" +
+                                         std::to_string(lev) + " rec=" + std::to_string(n) +
+                                         " (min=" + std::to_string(wmin) + " K, max=" + std::to_string(wmax) + " K).");
+                        }
+                    }
+                }
             }
         }
     }
-    if (tsk_lev[lev-1][0]) {
+    if (!tsk_lev[lev-1].empty() && tsk_lev[lev-1][0]) {
         if (tsk_lev[lev].size() < tsk_lev[lev-1].size()) {
             tsk_lev[lev].resize(tsk_lev[lev-1].size());
         }
 #ifdef ERF_USE_NETCDF
-        double time_since_start_low = t_new[0] + start_time - start_low_time;
-        int n_time_old = static_cast<int>(time_since_start_low /  low_time_interval);
+        double time_since_start_low = std::max(0.0, t_new[0] + start_time - start_low_time);
+        int n_time_old = (low_time_interval > 0.0 && low_time_interval < 1.0e30)
+            ? std::min(static_cast<int>(time_since_start_low / low_time_interval),
+                       static_cast<int>(tsk_lev[lev-1].size()) - 1)
+            : 0;
         int ntimes_to_interp = std::min(n_time_old+3, static_cast<int>(tsk_lev[lev-1].size()));
 #else
         // TODO: Fix if TSK is provided without NETCDF
@@ -1596,7 +1784,20 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
 #endif
         auto ngv = tsk_lev[lev-1][0]->nGrowVect(); ngv[2] = 0;
 
-        for (int n = n_time_old; n < ntimes_to_interp; n++) {
+        // Always rebuild static land TSK slot 0 independently of n_time_old so
+        // post-eviction regrids never lose land surface temperature under wrflow.
+        if (!tsk_lev[lev][0]) {
+            tsk_lev[lev][0] = std::make_unique<MultiFab>(my_ba2d, my_dm, 1, ngv);
+            InterpFromCoarseLevel(*tsk_lev[lev][0], ngv, IntVect(0,0,0),
+                                  *tsk_lev[lev-1][0], 0, 0, 1,
+                                  geom[lev-1], geom[lev],
+                                  refRatio(lev-1), &cell_cons_interp,
+                                  domain_bcs_type, BCVars::cons_bc);
+            tsk_lev[lev][0]->FillBoundary(geom[lev].periodicity());
+            erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][0], geom[lev]);
+        }
+
+        for (int n = std::max(1, n_time_old); n < ntimes_to_interp; n++) {
             if (!tsk_lev[lev-1][n]) { continue; }
             if (!tsk_lev[lev][n]) {
                 tsk_lev[lev][n] = std::make_unique<MultiFab>(my_ba2d,my_dm,1,ngv);
@@ -1605,6 +1806,8 @@ ERF::Interp2DArrays (int lev, const BoxArray& my_ba2d, const DistributionMapping
                                       geom[lev-1], geom[lev],
                                       refRatio(lev-1), &cell_cons_interp,
                                       domain_bcs_type, BCVars::cons_bc);
+                tsk_lev[lev][n]->FillBoundary(geom[lev].periodicity());
+                erf_surface_ghost::clamp_2d_domain_bndry_ghosts(*tsk_lev[lev][n], geom[lev]);
             }
         }
     }
@@ -1787,17 +1990,20 @@ ERF::restart ()
 #endif
 
     double cur_time = t_new[0];
+    const double per_offset = (!restart_chkfile.empty() && !plot_file_on_restart) ? 1.0 : 0.0;
     if (m_check_per    > zero) {last_check_file_time    = cur_time;}
-    if (m_plot2d_per_1 > zero) {last_plot2d_file_time_1 = std::floor(cur_time/m_plot2d_per_1) * m_plot2d_per_1;}
-    if (m_plot2d_per_2 > zero) {last_plot2d_file_time_2 = std::floor(cur_time/m_plot2d_per_2) * m_plot2d_per_2;}
-    if (m_plot3d_per_1 > zero) {last_plot3d_file_time_1 = std::floor(cur_time/m_plot3d_per_1) * m_plot3d_per_1;}
-    if (m_plot3d_per_2 > zero) {last_plot3d_file_time_2 = std::floor(cur_time/m_plot3d_per_2) * m_plot3d_per_2;}
+    if (m_plot2d_per_1 > zero) {last_plot2d_file_time_1 = (std::floor(cur_time/m_plot2d_per_1) + per_offset) * m_plot2d_per_1;}
+    if (m_plot2d_per_2 > zero) {last_plot2d_file_time_2 = (std::floor(cur_time/m_plot2d_per_2) + per_offset) * m_plot2d_per_2;}
+    if (m_plot3d_per_1 > zero) {last_plot3d_file_time_1 = (std::floor(cur_time/m_plot3d_per_1) + per_offset) * m_plot3d_per_1;}
+    if (m_plot3d_per_2 > zero) {last_plot3d_file_time_2 = (std::floor(cur_time/m_plot3d_per_2) + per_offset) * m_plot3d_per_2;}
+    if (m_plot_lsm_per > zero) {last_plot_lsm_file_time = (std::floor(cur_time/m_plot_lsm_per) + per_offset) * m_plot_lsm_per;}
 
     if (m_check_int    > zero) {last_check_file_step    = istep[0];}
     if (m_plot2d_int_1 > zero) {last_plot2d_file_step_1 = istep[0];}
     if (m_plot2d_int_2 > zero) {last_plot2d_file_step_2 = istep[0];}
     if (m_plot3d_int_1 > zero) {last_plot3d_file_step_1 = istep[0];}
     if (m_plot3d_int_2 > zero) {last_plot3d_file_step_2 = istep[0];}
+    if (m_plot_lsm_int > zero) {last_plot_lsm_file_step = istep[0];}
 
     if (verbose > 0)
     {
@@ -2267,6 +2473,21 @@ ERF::ReadParameters ()
         pp.query("destag_profiles", destag_profiles);
 
         pp.query("plot_lsm", plot_lsm);
+        pp.query("plot_lsm_int", m_plot_lsm_int);
+        pp.query("plot_lsm_per", m_plot_lsm_per);
+        pp.query("plot_file_on_restart", plot_file_on_restart);
+        pp.query("strict_lsm_restart", m_strict_lsm_restart);
+#ifdef ERF_USE_NETCDF
+        // Default climate/wrflow runs to fail-closed forcing bounds; explicit input
+        // overrides (e.g. legacy tests) still take precedence below.
+        if (!nc_low_file.empty()) {
+            m_fail_on_forcing_exhaustion = true;
+        }
+#endif
+        pp.query("fail_on_forcing_exhaustion", m_fail_on_forcing_exhaustion);
+        if (m_plot_lsm_int > 0 && m_plot_lsm_per > zero) {
+            Abort("Must choose only one of plot_lsm_int or plot_lsm_per");
+        }
 #ifdef ERF_USE_RRTMGP
         pp.query("plot_rad", plot_rad);
 #endif

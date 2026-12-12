@@ -192,7 +192,10 @@ public:
     }
 
     bool
-    Get_LSM_Update_Status (const int& lev) { return m_lsm_model[lev]->Get_Update_Status(); }
+    Get_LSM_Update_Status (const int& lev) const { return m_lsm_model[lev]->Get_Update_Status(); }
+
+    void
+    Set_LSM_Update_Status (const int& lev, bool updated) { m_lsm_model[lev]->Set_Update_Status(updated); }
 
     std::unordered_map<std::string,std::string>&
     Get_WRFInputNames() { return m_lsm_model[0]->Lsm_WRFInputNames(); }
@@ -211,7 +214,7 @@ public:
     Write_Lsm_Restart (const int& lev, const std::string& dir) const { m_lsm_model[lev]->Write_Lsm_Restart(dir); }
 
     void
-    Read_Lsm_Restart (const int& lev, const std::string& dir) { m_lsm_model[lev]->Read_Lsm_Restart(dir); }
+    Read_Lsm_Restart (const int& lev, const std::string& dir, bool strict = false) { m_lsm_model[lev]->Read_Lsm_Restart(dir, strict); }
 
     bool
     Is_SLUCM_Active (const int& lev) const

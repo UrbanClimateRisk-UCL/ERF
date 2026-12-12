@@ -422,6 +422,18 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
             mf_comp++;
         } // OLR
 
+        if (containerHasElement(plot_var_names, "sw_flux_up")) {
+            plotfile2d::fill_component_from_klevel_or_value(
+                mf[lev], mf_comp, rad_fluxes[lev].get(), klo, -999, 0);
+            mf_comp++;
+        } // sw_flux_up
+
+        if (containerHasElement(plot_var_names, "lw_flux_up")) {
+            plotfile2d::fill_component_from_klevel_or_value(
+                mf[lev], mf_comp, rad_fluxes[lev].get(), klo, -999, 2);
+            mf_comp++;
+        } // lw_flux_up
+
         if (containerHasElement(plot_var_names, "sens_flux")) {
             plotfile2d::fill_component_from_klevel_or_value(
                 mf[lev], mf_comp, sens_flux_source, klo, -999);

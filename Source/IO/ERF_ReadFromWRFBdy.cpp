@@ -57,6 +57,8 @@ read_times_from_wrfbdy (const std::string& nc_bdy_file,
         ReadNetCDFFile(nc_bdy_file, {"Times"}, array_ts, success);
 
         ntimes = array_ts[0].get_vshape()[0];
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(ntimes >= 2,
+            "read_times_from_wrfbdy: wrfbdy file must contain at least 2 timestamps.");
 
         Vector<std::string> timeStamps;
         timeStamps.reserve(ntimes);
@@ -78,8 +80,12 @@ read_times_from_wrfbdy (const std::string& nc_bdy_file,
 
             if (nt == 1) {
                 timeInterval = static_cast<double>(epochTimes[1] - epochTimes[0]);
-            } else if (nt >= 1) {
-                AMREX_ALWAYS_ASSERT(static_cast<double>(epochTimes[nt] - epochTimes[nt-1]) == timeInterval);
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(timeInterval > 0.0,
+                    "read_times_from_wrfbdy: nonpositive timestamp spacing in wrfbdy file.");
+            } else if (nt > 1) {
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+                    static_cast<double>(epochTimes[nt] - epochTimes[nt-1]) == timeInterval,
+                    "read_times_from_wrfbdy: non-uniform timestamp spacing in wrfbdy file.");
             }
         }
         start_bdy_time = static_cast<double>(epochTimes[0]);
@@ -641,18 +647,32 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
 
     // If we are trying to define the bdy data at the final time, we must do it by first reading the tendency from
     // the previous time, then adding the previous time value + dT * tendency.
-    bool do_tendency = (itime == bdy_data_xlo.size()-1);
+    // Reconstruct the raw predecessor into separate local temporaries so we never
+    // mutate or append duplicate FABs onto an already-converted bdy_data_*[itime-1].
+    bool do_tendency = (itime == static_cast<int>(bdy_data_xlo.size()) - 1);
+    Vector<Vector<FArrayBox>> prev_raw_xlo, prev_raw_xhi, prev_raw_ylo, prev_raw_yhi;
 
-    // If we are going to extrapolate from the older time we need to re-grab it since it has been over-written already
     if (do_tendency)
     {
-        read_and_convert_from_wrfbdy(itime-1,nc_bdy_file,
-                                     bdy_data_xlo, bdy_data_xhi, bdy_data_ylo, bdy_data_yhi,
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(itime >= 1,
+            "read_and_convert_from_wrfbdy: terminal tendency record requires itime >= 1.");
+        prev_raw_xlo.resize(itime + 1);
+        prev_raw_xhi.resize(itime + 1);
+        prev_raw_ylo.resize(itime + 1);
+        prev_raw_yhi.resize(itime + 1);
+        read_and_convert_from_wrfbdy(itime-1, nc_bdy_file,
+                                     prev_raw_xlo, prev_raw_xhi, prev_raw_ylo, prev_raw_yhi,
                                      wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd,
                                      xvel, yvel, cons, rho0, mf_uy, mf_vx, area_vec, geom,
                                      use_moist, rebalance_wrf_state, domain_bcs_type_h, real_width, bdy_time_interval,
                                      is_anelastic, false);
     }
+
+    // Clear target time slot defensively before populating so rereads can never append duplicates.
+    bdy_data_xlo[itime].clear();
+    bdy_data_xhi[itime].clear();
+    bdy_data_ylo[itime].clear();
+    bdy_data_yhi[itime].clear();
 
     // Even though we may not read in all the variables, we need to make the arrays big enough for them (for now)
     int nvars = WRFBdyVars::NumTypes*4;
@@ -1048,7 +1068,14 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
     // When an FArrayBox is built, space is allocated on every rank.  However, we only
     //    filled the data in these FABs on the IOProcessor.  So here we broadcast
     //    the data to every rank.
-    int n_per_time = nc_var_prefix.size();
+    int n_per_time = static_cast<int>(nc_var_prefix.size());
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        static_cast<int>(bdy_data_xlo[itime].size()) == n_per_time &&
+        static_cast<int>(bdy_data_xhi[itime].size()) == n_per_time &&
+        static_cast<int>(bdy_data_ylo[itime].size()) == n_per_time &&
+        static_cast<int>(bdy_data_yhi[itime].size()) == n_per_time,
+        "read_and_convert_from_wrfbdy: unexpected boundary field count before broadcast/conversion.");
+
     for (int i = 0; i < n_per_time; i++)
     {
         ParallelDescriptor::Bcast(bdy_data_xlo[itime][i].dataPtr(),bdy_data_xlo[itime][i].box().numPts(),ioproc);
@@ -1058,6 +1085,12 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
     }
 
     if (do_tendency) {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            static_cast<int>(prev_raw_xlo[itime-1].size()) == n_per_time &&
+            static_cast<int>(prev_raw_xhi[itime-1].size()) == n_per_time &&
+            static_cast<int>(prev_raw_ylo[itime-1].size()) == n_per_time &&
+            static_cast<int>(prev_raw_yhi[itime-1].size()) == n_per_time,
+            "read_and_convert_from_wrfbdy: unexpected raw predecessor field count.");
         for (int i = 0; i < n_per_time; i++)
         {
             // Multiply the tendency bdy_tend_prev (stored in bdy_data at itime) by dt to get difference between old and new
@@ -1067,11 +1100,11 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
             bdy_data_ylo[itime][i].template mult<RunOn::Device>(dT,0,1);
             bdy_data_yhi[itime][i].template mult<RunOn::Device>(dT,0,1);
 
-            // Add bdy_prev to dt*bdy_tend_prev to get bdy_current
-            bdy_data_xlo[itime][i].template plus<RunOn::Device>(bdy_data_xlo[itime-1][i], 0, 0, 1);
-            bdy_data_xhi[itime][i].template plus<RunOn::Device>(bdy_data_xhi[itime-1][i], 0, 0, 1);
-            bdy_data_ylo[itime][i].template plus<RunOn::Device>(bdy_data_ylo[itime-1][i], 0, 0, 1);
-            bdy_data_yhi[itime][i].template plus<RunOn::Device>(bdy_data_yhi[itime-1][i], 0, 0, 1);
+            // Add raw bdy_prev to dt*bdy_tend_prev to get raw bdy_current
+            bdy_data_xlo[itime][i].template plus<RunOn::Device>(prev_raw_xlo[itime-1][i], 0, 0, 1);
+            bdy_data_xhi[itime][i].template plus<RunOn::Device>(prev_raw_xhi[itime-1][i], 0, 0, 1);
+            bdy_data_ylo[itime][i].template plus<RunOn::Device>(prev_raw_ylo[itime-1][i], 0, 0, 1);
+            bdy_data_yhi[itime][i].template plus<RunOn::Device>(prev_raw_yhi[itime-1][i], 0, 0, 1);
         }
     }
 
@@ -1082,11 +1115,17 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
         std::unique_ptr<iMultiFab> mask_u = OwnerMask(xvel, geom.periodicity());
         std::unique_ptr<iMultiFab> mask_v = OwnerMask(yvel, geom.periodicity());
 
-        if (do_tendency) {
+        bool populated_prev = false;
+        if (do_tendency && bdy_data_xlo[itime-1].empty()) {
+            bdy_data_xlo[itime-1] = std::move(prev_raw_xlo[itime-1]);
+            bdy_data_xhi[itime-1] = std::move(prev_raw_xhi[itime-1]);
+            bdy_data_ylo[itime-1] = std::move(prev_raw_ylo[itime-1]);
+            bdy_data_yhi[itime-1] = std::move(prev_raw_yhi[itime-1]);
             convert_wrfbdy_data(itime-1, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
             convert_wrfbdy_data(itime-1, domain, bdy_data_xhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
             convert_wrfbdy_data(itime-1, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
             convert_wrfbdy_data(itime-1, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
+            populated_prev = true;
         }
 
         convert_wrfbdy_data(itime, domain, bdy_data_xlo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
@@ -1094,8 +1133,15 @@ read_and_convert_from_wrfbdy (const int itime, const std::string& nc_bdy_file,
         convert_wrfbdy_data(itime, domain, bdy_data_ylo, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
         convert_wrfbdy_data(itime, domain, bdy_data_yhi, wrf_MUB, wrf_C1H, wrf_C2H, wrf_RDNW, wrf_PHB, z_phys_nd, mf_uy, mf_vx, mask_u.get(), mask_v.get(), mask_c.get(), use_moist, rebalance_wrf_state);
 
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            static_cast<int>(bdy_data_xlo[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_xhi[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_ylo[itime].size()) == n_per_time &&
+            static_cast<int>(bdy_data_yhi[itime].size()) == n_per_time,
+            "read_and_convert_from_wrfbdy: unexpected boundary field count after conversion.");
+
         if (is_anelastic) {
-            if (do_tendency) {
+            if (populated_prev) {
                 enforceInOutSolvability_bdy(rho0,
                                             bdy_data_xlo[itime-1][WRFBdyVars::U], bdy_data_xhi[itime-1][WRFBdyVars::U],
                                             bdy_data_ylo[itime-1][WRFBdyVars::V], bdy_data_yhi[itime-1][WRFBdyVars::V],

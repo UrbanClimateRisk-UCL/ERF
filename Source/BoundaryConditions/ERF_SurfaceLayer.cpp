@@ -58,10 +58,10 @@ SurfaceLayer::update_fluxes (const int& lev,
                              const std::unique_ptr<MultiFab>& walldist,
                              int max_iters)
 {
-    // Update with SST/TSK data if we have a valid pointer
+    // Update with SST/TSK data if we have valid SST metadata
     if (!m_has_ocean_lsm_tsurf &&
-        !m_sst_lev[lev].empty() && m_sst_lev[lev][0]) {
-        fill_tsurf_with_sst_and_tsk(lev, elapsed_time_since_start_low);
+        lev < static_cast<int>(m_has_sst_data.size()) && m_has_sst_data[lev] != 0) {
+        fill_tsurf_with_sst_and_tsk(lev, elapsed_time_since_start_low, cons_in, z_phys_nd);
     }
 
     // Apply heating rate if needed
@@ -1154,7 +1154,9 @@ SurfaceLayer::compute_sfc_params_from_lsm_fluxes (const int& lev,
 
 void
 SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
-                                           const double& elapsed_time_since_start_low)
+                                           const double& elapsed_time_since_start_low,
+                                           const MultiFab& cons_in,
+                                           const std::unique_ptr<MultiFab>& z_phys_nd)
 {
     int n_times_in_sst = static_cast<int>(m_sst_lev[lev].size());
 
@@ -1164,46 +1166,115 @@ SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
     Real alpha;
 
     if (n_times_in_sst > 1) {
-        n_time_lo = static_cast<int>( elapsed_time_since_start_low /  dT);
-        alpha = static_cast<Real>((elapsed_time_since_start_low - n_time_lo * dT) / dT);
+        const double t_abs = m_start_low_time + elapsed_time_since_start_low;
+        if (m_fail_on_forcing_exhaustion &&
+            (t_abs < m_start_low_time - 1.0e-6 || t_abs > m_final_low_time + 1.0e-6)) {
+            amrex::Abort("SurfaceLayer::fill_tsurf_with_sst_and_tsk: time " + std::to_string(t_abs) +
+                         " outside wrflow SST coverage [" + std::to_string(m_start_low_time) + ", " +
+                         std::to_string(m_final_low_time) + "] (fail_on_forcing_exhaustion=true).");
+        }
+        double elapsed_clamped = elapsed_time_since_start_low;
+        if (elapsed_clamped < 0.0 && elapsed_clamped >= -1.0e-6) {
+            elapsed_clamped = 0.0;
+        }
+        n_time_lo = static_cast<int>( elapsed_clamped /  dT);
+        alpha = static_cast<Real>((elapsed_clamped - n_time_lo * dT) / dT);
 
         AMREX_ALWAYS_ASSERT( alpha >= zero && alpha <= one);
 
         n_time_hi = n_time_lo + 1;
 
         // Do not over run the last sst file
-        if (m_start_low_time + elapsed_time_since_start_low >= m_final_low_time) {
+        if (t_abs >= m_final_low_time) {
             n_time_lo = static_cast<int>(m_sst_lev[lev].size())-1;
             n_time_hi = n_time_lo;
             alpha     = zero;
         }
 
-        AMREX_ALWAYS_ASSERT( (n_time_lo >= 0) && (n_time_hi < m_sst_lev[lev].size()));
+        AMREX_ALWAYS_ASSERT( (n_time_lo >= 0) && (n_time_hi < static_cast<int>(m_sst_lev[lev].size())));
     } else {
         n_time_lo = 0;
         n_time_hi = 0;
         alpha     = one;
     }
     AMREX_ALWAYS_ASSERT( alpha >= zero && alpha <= one);
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+        m_sst_lev[lev][n_time_lo] != nullptr && m_sst_lev[lev][n_time_hi] != nullptr,
+        "SurfaceLayer::fill_tsurf_with_sst_and_tsk: SST time bracket is not resident at level.");
 
     Real oma   = one - alpha;
 
     // Define a default land surface temperature if we don't read in tsk
     Real lst = default_land_surf_temp;
 
-    bool use_tsk = (m_tsk_lev[lev][0]);
+    bool use_tsk = (!m_tsk_lev[lev].empty() && m_tsk_lev[lev][0] != nullptr);
     bool ignore_sst = m_ignore_sst;
+    const bool sst_phys_k = m_sst_is_physical_kelvin;
+    const bool has_moist  = use_moisture;
+    const Real rdOcp      = m_rdOcp;
+    const Real dz         = m_geom[lev].CellSize(2);
 
     const int klo = m_geom[lev].Domain().smallEnd(2);
 
-    // Populate t_surf
+    // Consumer-side endpoint validity check: whenever a physical-Kelvin SST
+    // bracket changes at this level, validate that both endpoints are finite and
+    // within [250, 340] K on every water cell before interpolating.
+    if (sst_phys_k &&
+        (m_validated_sst_lo[lev] != m_sst_lev[lev][n_time_lo] ||
+         m_validated_sst_hi[lev] != m_sst_lev[lev][n_time_hi]))
+    {
+        auto check_endpoint = [&](const MultiFab* mf, int rec_idx) {
+            ReduceOps<ReduceOpSum, ReduceOpMin, ReduceOpMax> reduce_op;
+            ReduceData<Real, Real, Real> reduce_data(reduce_op);
+            using ReduceTuple = typename decltype(reduce_data)::Type;
+            for (MFIter mfi(*mf, false); mfi.isValid(); ++mfi) {
+                Box vbx = mfi.validbox();
+                if (vbx.smallEnd(2) != klo) { continue; }
+                const auto s_arr  = mf->const_array(mfi);
+                const auto lm_arr = (m_lmask_lev[lev][0]) ? m_lmask_lev[lev][0]->const_array(mfi)
+                                                          : Array4<const int> {};
+                reduce_op.eval(vbx, reduce_data,
+                    [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
+                    {
+                        int is_land = (lm_arr) ? lm_arr(i, j, k) : 1;
+                        if (!is_land) {
+                            Real v = s_arr(i, j, k);
+                            bool ok = std::isfinite(v);
+                            return {Real(1.0), ok ? v : Real(-1.0e30), ok ? v : Real(1.0e30)};
+                        }
+                        return {Real(0.0), Real(1.0e30), Real(-1.0e30)};
+                    });
+            }
+            ReduceTuple hv = reduce_data.value();
+            Real wcnt = amrex::get<0>(hv);
+            Real wmin = amrex::get<1>(hv);
+            Real wmax = amrex::get<2>(hv);
+            ParallelDescriptor::ReduceRealSum(wcnt);
+            ParallelDescriptor::ReduceRealMin(wmin);
+            ParallelDescriptor::ReduceRealMax(wmax);
+            if (wcnt > Real(0.0) && !(wmin >= Real(250.0) && wmax <= Real(340.0))) {
+                amrex::Abort("SurfaceLayer::fill_tsurf_with_sst_and_tsk: invalid water SST endpoint at lev=" +
+                             std::to_string(lev) + " rec=" + std::to_string(rec_idx) +
+                             " (min=" + std::to_string(wmin) + " K, max=" + std::to_string(wmax) + " K).");
+            }
+        };
+        check_endpoint(m_sst_lev[lev][n_time_lo], n_time_lo);
+        if (m_sst_lev[lev][n_time_hi] != m_sst_lev[lev][n_time_lo]) {
+            check_endpoint(m_sst_lev[lev][n_time_hi], n_time_hi);
+        }
+        m_validated_sst_lo[lev] = m_sst_lev[lev][n_time_lo];
+        m_validated_sst_hi[lev] = m_sst_lev[lev][n_time_hi];
+    }
+
+    // Populate t_surf (potential temperature for MOST) and t_surf_phys (physical K for qsat/RRTMGP)
     for (MFIter mfi(*t_surf[lev]); mfi.isValid(); ++mfi)
     {
         Box gtbx = mfi.growntilebox();
 
         if (gtbx.smallEnd(2) != klo) { continue; }
 
-        auto t_surf_arr = t_surf[lev]->array(mfi);
+        auto t_surf_arr      = t_surf[lev]->array(mfi);
+        auto t_surf_phys_arr = t_surf_phys[lev]->array(mfi);
 
         const auto sst_lo_arr = m_sst_lev[lev][n_time_lo]->const_array(mfi);
         const auto sst_hi_arr = m_sst_lev[lev][n_time_hi]->const_array(mfi);
@@ -1211,7 +1282,29 @@ SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
         auto lmask_arr  = (m_lmask_lev[lev][0]) ? m_lmask_lev[lev][0]->array(mfi) :
                                                   Array4<int> {};
 
-        if (use_tsk) {
+        if (sst_phys_k) {
+            const auto cons_arr = cons_in.const_array(mfi);
+            const auto z_arr    = (z_phys_nd) ? z_phys_nd->const_array(mfi) : Array4<const Real> {};
+            const auto tsk0_arr = (use_tsk) ? m_tsk_lev[lev][0]->const_array(mfi) : Array4<const Real> {};
+            ParallelFor(gtbx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
+            {
+                int is_land = (lmask_arr) ? lmask_arr(i,j,k) : 1;
+                if (!is_land) {
+                    const Real ts_k = oma * sst_lo_arr(i,j,k) + alpha * sst_hi_arr(i,j,k);
+                    t_surf_phys_arr(i,j,k) = ts_k;
+                    const Real deltaZ = (z_arr) ? Compute_Zrel_AtCellCenter(i,j,k,z_arr) : myhalf*dz;
+                    const Real Rho    = cons_arr(i,j,k,Rho_comp);
+                    const Real RTh    = cons_arr(i,j,k,RhoTheta_comp);
+                    const Real Qv     = (has_moist) ? (cons_arr(i,j,k,RhoQ1_comp) / Rho) : zero;
+                    const Real P_sfc  = getPgivenRTh(RTh, Qv) + Rho * CONST_GRAV * deltaZ;
+                    t_surf_arr(i,j,k) = getThgivenTandP(ts_k, P_sfc, rdOcp);
+                } else {
+                    const Real val = (use_tsk) ? tsk0_arr(i,j,k) : lst;
+                    t_surf_arr(i,j,k)      = val;
+                    t_surf_phys_arr(i,j,k) = val;
+                }
+            });
+        } else if (use_tsk) {
             const auto tsk_arr = m_tsk_lev[lev][n_time_lo]->const_array(mfi);
             ParallelFor(gtbx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
             {
@@ -1222,6 +1315,7 @@ SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
                 } else {
                     t_surf_arr(i,j,k) = tsk_arr(i,j,k);
                 }
+                t_surf_phys_arr(i,j,k) = t_surf_arr(i,j,k);
             });
         } else {
             ParallelFor(gtbx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept
@@ -1233,10 +1327,12 @@ SurfaceLayer::fill_tsurf_with_sst_and_tsk (const int& lev,
                 } else {
                     t_surf_arr(i,j,k) = lst;
                 }
+                t_surf_phys_arr(i,j,k) = t_surf_arr(i,j,k);
             });
         }
     }
     t_surf[lev]->FillBoundary(m_geom[lev].periodicity());
+    t_surf_phys[lev]->FillBoundary(m_geom[lev].periodicity());
 }
 
 void
@@ -1255,7 +1351,7 @@ SurfaceLayer::fill_qsurf_with_qsat (const int& lev,
 
         if (gtbx.smallEnd(2) != klo) { continue; }
 
-        auto t_surf_arr = t_surf[lev]->array(mfi);
+        auto t_surf_arr = get_t_surf_phys(lev)->const_array(mfi);
         auto q_surf_arr = q_surf[lev]->array(mfi);
         auto lmask_arr  = (m_lmask_lev[lev][0]) ? m_lmask_lev[lev][0]->array(mfi) :
                                                   Array4<int> {};

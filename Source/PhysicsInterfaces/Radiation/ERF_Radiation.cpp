@@ -67,9 +67,10 @@ Radiation::Radiation (const int& lev,
     pp.query("rad_do_subcol_sampling", m_do_subcol_sampling);
 
     // Determine orbital year. If orbital_year is negative, use current year
-    // from timestamp for orbital year; if positive, use provided orbital year
-    // for duration of simulation.
-    m_fixed_orbital_year = pp.query("rad_orbital_year", m_orbital_year);
+    // from timestamp for continuous epoch-based solar geometry; if >= 0, use
+    // provided fixed orbital year for duration of simulation.
+    m_fixed_orbital_year = (pp.query("rad_orbital_year", m_orbital_year) && (m_orbital_year >= 0));
+    pp.query("rad_ignore_lsm_trigger", m_rad_ignore_lsm_trigger);
 
     // Get orbital parameters from inputs file
     pp.query("rad_orbital_eccentricity", m_orbital_eccen);
@@ -194,23 +195,28 @@ Radiation::set_grids (int& level,
     m_lat            = lat;
     m_lon            = lon;
 
-    // Update the day and month
-    time_t timestamp = time_t(time);
+    // Update the day and month (preserving exact fractional seconds)
+    const double floor_sec = std::floor(time);
+    time_t timestamp = static_cast<time_t>(floor_sec);
+    const double sub_sec = time - floor_sec;
     struct tm *timeinfo = gmtime(&timestamp);
     if (m_fixed_orbital_year) {
-        m_orbital_mon  = timeinfo->tm_mon + 1;
-        m_orbital_day  = timeinfo->tm_mday;
-        m_orbital_sec  = timeinfo->tm_hour*3600 + timeinfo->tm_min*60 + timeinfo->tm_sec;
+        m_orbital_mon       = timeinfo->tm_mon + 1;
+        m_orbital_day       = timeinfo->tm_mday;
+        m_orbital_sec       = timeinfo->tm_hour*3600 + timeinfo->tm_min*60 + timeinfo->tm_sec;
+        m_orbital_sec_exact = static_cast<double>(m_orbital_sec) + sub_sec;
     } else {
-        m_orbital_year = timeinfo->tm_year + 1900;
-        m_orbital_mon  = timeinfo->tm_mon  + 1;
-        m_orbital_day  = timeinfo->tm_mday;
-        m_orbital_sec  = timeinfo->tm_hour*3600 + timeinfo->tm_min*60 + timeinfo->tm_sec;
+        m_orbital_year      = timeinfo->tm_year + 1900;
+        m_orbital_mon       = timeinfo->tm_mon  + 1;
+        m_orbital_day       = timeinfo->tm_mday;
+        m_orbital_sec       = timeinfo->tm_hour*3600 + timeinfo->tm_min*60 + timeinfo->tm_sec;
+        m_orbital_sec_exact = static_cast<double>(m_orbital_sec) + sub_sec;
     }
 
     // Only allocate and proceed if we are going to update radiation
     m_update_rad = false;
-    if (m_rad_freq_in_steps > 0) { m_update_rad = ( (m_step == 0) || (m_step % m_rad_freq_in_steps == 0) || updated_lsm); }
+    const bool lsm_trigger = (!m_rad_ignore_lsm_trigger) && updated_lsm;
+    if (m_rad_freq_in_steps > 0) { m_update_rad = ( (m_step == 0) || (m_step % m_rad_freq_in_steps == 0) || lsm_trigger); }
 
     if (m_update_rad) {
         // Call to Init() has set the dimensions: ncol & nlay
@@ -1079,31 +1085,26 @@ Radiation::run_impl ()
     const auto nlay     = m_nlay;
     const auto nswbands = m_nswbands;
 
-    // Compute orbital parameters; these are used both for computing
-    // the solar zenith angle and also for computing total solar
-    // irradiance scaling (tsi_scaling).
-    double obliqr, lambm0, mvelpp;
-    int  orbital_year = m_orbital_year;
-    double eccen      = m_orbital_eccen;
-    double obliq      = m_orbital_obliq;
-    double mvelp      = m_orbital_mvelp;
-    if (eccen >= 0 && obliq >= 0 && mvelp >= 0) {
-      // fixed orbital parameters forced with orbital_year == ORB_UNDEF_INT
-      orbital_year = ORB_UNDEF_INT;
-    }
-    orbital_params(orbital_year, eccen, obliq,
-                   mvelp, obliqr, lambm0, mvelpp);
-
-    // Use the orbital parameters to calculate the solar declination and eccentricity factor
+    // Compute solar declination and Earth-Sun distance factor (eccf).
+    // Civil day-of-year + exact fractional UTC day (calday) is used strictly
+    // for UTC hour-angle in orbital_cos_zenith; orbital phase is computed via
+    // continuous USNO Julian-date geometry when no fixed-orbit override is set
+    // (avoiding the ~1-day leap-year discontinuity in the 365-day Berger formula).
     double delta, eccf;
-    // Want day + fraction; calday 1 == Jan 1 0Z
     static constexpr double dpy[] = {zero  ,  Real(31.0),  Real(59.0),  Real(90.0), Real(120.0), Real(151.0),
                                      Real(181.0), Real(212.0), Real(243.0), Real(273.0), Real(304.0), Real(334.0)};
     bool leap = (m_orbital_year % 4 == 0 && (!(m_orbital_year % 100 == 0) || (m_orbital_year % 400 == 0))) ? true : false;
-    double calday = one + dpy[m_orbital_mon-1] + (m_orbital_day-one) + m_orbital_sec/Real(86400.0);
-    // add extra day if leap year and past February
+    double calday = one + dpy[m_orbital_mon-1] + (m_orbital_day-one) + m_orbital_sec_exact/86400.0;
     if (leap && m_orbital_mon>2) { calday += one; }
-    orbital_decl(calday, eccen, mvelpp, lambm0, obliqr, delta, eccf);
+
+    // m_time already holds absolute UTC epoch seconds (see ERF_AdvanceRadiation.cpp).
+    compute_solar_declin_eccf(m_time,
+                              m_fixed_orbital_year,
+                              m_orbital_year,
+                              static_cast<double>(m_orbital_eccen),
+                              static_cast<double>(m_orbital_obliq),
+                              static_cast<double>(m_orbital_mvelp),
+                              delta, eccf);
 
     // Overwrite eccf if using a fixed solar constant.
     auto fixed_total_solar_irradiance = m_fixed_total_solar_irradiance;
