@@ -18,6 +18,8 @@ Real valid_registered_value (int output_comp)
     if (output_comp == NoahmpOutputComp::o_noahmp_t2m_veg ||
         output_comp == NoahmpOutputComp::o_noahmp_t2m_bare ||
         output_comp == NoahmpOutputComp::o_noahmp_t2m_urb ||
+        output_comp == NoahmpOutputComp::o_noahmp_tt_urb ||
+        output_comp == NoahmpOutputComp::o_noahmp_tvg_urb ||
         output_comp == NoahmpOutputComp::tsk) {
         return Real(290.0);
     }
@@ -102,6 +104,18 @@ TEST(NoahMPResultPolicy, ProcessedFieldRulesRemainActive)
                             NoahmpOutputComp::o_noahmp_frc_urb), undefined_value);
     EXPECT_EQ(policy.select(Real(0.3), undefined_value,
                             NoahmpOutputComp::o_noahmp_frc_urb), Real(0.3));
+    // Urban NbS: temperatures must be positive; ET is signed (dew), and the
+    // -9999 sentinel written with TREEOPTION = 0 maps to undefined.
+    EXPECT_EQ(policy.select(Real(0.0), undefined_value,
+                            NoahmpOutputComp::o_noahmp_tt_urb), undefined_value);
+    EXPECT_EQ(policy.select(Real(-9999.0), undefined_value,
+                            NoahmpOutputComp::o_noahmp_tvg_urb), undefined_value);
+    EXPECT_EQ(policy.select(Real(301.5), undefined_value,
+                            NoahmpOutputComp::o_noahmp_tvg_urb), Real(301.5));
+    EXPECT_EQ(policy.select(Real(-2.0e-6), undefined_value,
+                            NoahmpOutputComp::o_noahmp_et_tree_urb), Real(-2.0e-6));
+    EXPECT_EQ(policy.select(Real(-9999.0), undefined_value,
+                            NoahmpOutputComp::o_noahmp_et_vg_urb), undefined_value);
 }
 
 // Motivation: generic soil outputs use the HFX gate plus the generic result

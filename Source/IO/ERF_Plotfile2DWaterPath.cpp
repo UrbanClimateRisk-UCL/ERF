@@ -122,6 +122,10 @@ bool is_land_surface_provider_field (DiagnosticID id) noexcept
     case DiagnosticID::NoahmpWaterVaporMixingRatio2mVegetated:
     case DiagnosticID::NoahmpWaterVaporMixingRatio2mBare:
     case DiagnosticID::NoahmpVegetationFraction:
+    case DiagnosticID::NoahmpUrbanTreeTemperature:
+    case DiagnosticID::NoahmpUrbanVegetatedGroundTemperature:
+    case DiagnosticID::NoahmpUrbanTreeEvapotranspiration:
+    case DiagnosticID::NoahmpUrbanVegetatedGroundEvapotranspiration:
         return true;
     default:
         return false;

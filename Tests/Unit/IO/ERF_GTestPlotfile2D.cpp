@@ -274,7 +274,12 @@ TEST(Plotfile2D, CatalogNamesMatchCanonicalOrder)
         "noahmp_temperature_2m_vegetated", "noahmp_temperature_2m_bare",
         "noahmp_water_vapor_mixing_ratio_2m_vegetated",
         "noahmp_water_vapor_mixing_ratio_2m_bare",
-        "noahmp_vegetation_fraction", "temperature_2m",
+        "noahmp_vegetation_fraction",
+        "noahmp_urban_tree_temperature",
+        "noahmp_urban_vegetated_ground_temperature",
+        "noahmp_urban_tree_evapotranspiration",
+        "noahmp_urban_vegetated_ground_evapotranspiration",
+        "temperature_2m",
         "water_vapor_mixing_ratio_2m", "near_surface_diagnostic_source"
     };
 
@@ -393,6 +398,8 @@ TEST(Plotfile2DWaterPath, LandSurfaceAvailabilityIsSchemeAware)
     EXPECT_FALSE(has_name(surface_layer_names, "water_vapor_mixing_ratio_2m"));
     EXPECT_TRUE(has_name(surface_layer_names, "near_surface_diagnostic_source"));
     EXPECT_FALSE(has_name(surface_layer_names, "t_sfc"));
+    EXPECT_FALSE(has_name(surface_layer_names, "noahmp_urban_tree_temperature"));
+    EXPECT_FALSE(has_name(surface_layer_names, "noahmp_urban_vegetated_ground_evapotranspiration"));
     EXPECT_FALSE(has_name(surface_layer_names, "noahmp_vegetation_fraction"));
 
     SolverChoice moist = dry;
