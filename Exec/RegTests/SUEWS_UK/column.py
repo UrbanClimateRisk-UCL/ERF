@@ -5,18 +5,52 @@ import json
 from pathlib import Path
 from shutil import copyfile
 
+from surface import DT, FIELDS, NX, NY, PREFIX, STRIDE, filenames
 
-def generate(case, dest, rain):
+
+def clear_previous_plots(dest, fmt):
+    """Only replace this driver's own stream, so a short rerun cannot inherit a tail."""
+    plots = list(dest.glob(f"{PREFIX}*.nc"))
+    if not plots:
+        return
+    previous = dest / "inputs"
+    deck = previous.read_text().splitlines() if previous.is_file() else []
+    owned = (f"erf.plot2d_file_1 = {PREFIX}" in deck and "erf.suews.yaml = column.yml" in deck
+             and "erf.plotfile2d_type_1 = netcdf" in deck)
+    if fmt == "log":
+        if owned:
+            raise ValueError(f"Keep the existing NetCDF run in {dest}. Use a separate WORK for logs")
+        return
+    expected = set(filenames())
+    if not owned or any(p.name not in expected or not p.is_file() or p.is_symlink() for p in plots):
+        raise ValueError(f"Unexpected surface files in {dest}. Use a dedicated WORK directory")
+    for path in plots:
+        path.unlink()
+
+
+def plot_options(fmt):
+    if fmt == "log":
+        return "erf.suews.diagnostics = true"
+    return f"""erf.suews.diagnostics = false
+erf.plot2d_int_1 = {STRIDE}
+erf.plot2d_file_1 = {PREFIX}
+erf.plotfile2d_type_1 = netcdf
+erf.plot2d_vars_1 = {' '.join(FIELDS.values())}"""
+
+
+def generate(case, dest, rain, fmt="log"):
     meta = json.loads((case / "case.json").read_text())
     z = meta["z_m"]
     nz = 16 if z > 30 else 64
     top = nz * 2 * z
-    dest.mkdir(parents=True, exist_ok=True)
-    copyfile(case / "config.yml", dest / "column.yml")
     with (case / "forcing.csv").open() as data:
         rows = list(csv.DictReader(data))
     if len(rows) != 2304 or rows[0]["time_utc"] != "2012-08-15T00:05:00Z":
         raise ValueError("Expected the eight-day, 300 s UK tower case")
+    radiation = (case / "radiation.inputs").read_text()
+    dest.mkdir(parents=True, exist_ok=True)
+    clear_previous_plots(dest, fmt)
+    copyfile(case / "config.yml", dest / "column.yml")
 
     # The half-hour means are targets at interval centres. Hold the endpoint
     # values to the edges. Ideal soundings impose a constant theta gradient
@@ -60,12 +94,12 @@ start_datetime = "2012-08-15 00:00:00"
 max_step = 69120
 stop_time = 691200
 geometry.prob_extent = 8000 8000 {top}
-amr.n_cell = 4 4 {nz}
+amr.n_cell = {NX} {NY} {nz}
 amr.max_level = 0
 geometry.is_periodic = 1 1 0
 zlo.type = SlipWall
 zhi.type = SlipWall
-erf.fixed_dt = 10
+erf.fixed_dt = {DT}
 erf.fixed_mri_dt_ratio = 10
 erf.v = 0
 amr.v = 0
@@ -86,8 +120,8 @@ erf.suews.yaml = column.yml
 erf.suews.height = {z}
 erf.suews.grid_id = 1
 erf.suews.feedback = true
-erf.suews.diagnostics = true
-""" + (case / "radiation.inputs").read_text())
+{plot_options(fmt)}
+""" + radiation)
 
 
 if __name__ == "__main__":
@@ -95,5 +129,6 @@ if __name__ == "__main__":
     parser.add_argument("case", type=Path)
     parser.add_argument("dest", type=Path)
     parser.add_argument("--rain", choices=["tower", "erf"], required=True)
+    parser.add_argument("--format", choices=["log", "netcdf"], default="log")
     args = parser.parse_args()
-    generate(args.case, args.dest, args.rain)
+    generate(args.case, args.dest, args.rain, args.format)

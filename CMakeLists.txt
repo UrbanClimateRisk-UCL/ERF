@@ -160,7 +160,20 @@ option(ERF_ENABLE_NVHPC "Enable NVHPC" OFF)
 
 #Options for NOAH-MP
 option(ERF_ENABLE_NOAHMP "Enable Noah-MP" OFF)
-set(SUEWS_ROOT "" CACHE PATH "Installed ERF SUEWS adapter prefix (empty disables SUEWS)")
+# A supplied prefix still enables the adapter on a fresh configuration.
+# Set ERF_ENABLE_SUEWS explicitly to select the scheme in a reused build.
+set(SUEWS_ROOT "" CACHE PATH "Installed ERF SUEWS adapter prefix")
+set(_erf_suews_default OFF)
+if(SUEWS_ROOT)
+  set(_erf_suews_default ON)
+endif()
+option(ERF_ENABLE_SUEWS "Enable the external SUEWS land surface model" ${_erf_suews_default})
+
+# Reject unsupported hosts before enable_language(CUDA) and AMReX configuration.
+if(ERF_ENABLE_SUEWS AND
+   (NOT ERF_PRECISION STREQUAL "DOUBLE" OR ERF_ENABLE_CUDA OR ERF_ENABLE_HIP OR ERF_ENABLE_SYCL))
+  message(FATAL_ERROR "SUEWS requires a double precision CPU build")
+endif()
 
 #Other parameterizations
 option(ERF_ENABLE_WINDFARM "Enable wind farm parameterizations" OFF)
@@ -649,6 +662,20 @@ if(ERF_ENABLE_NETCDF OR ERF_ENABLE_TOOLS)
 
   message(STATUS "NetCDF configuration complete")
   list(POP_BACK CMAKE_MESSAGE_CONTEXT)
+endif()
+
+########################## SUEWS ####################################
+
+if(ERF_ENABLE_SUEWS)
+  if(NOT SUEWS_ROOT OR NOT EXISTS "${SUEWS_ROOT}/include/erf_suews.h" OR
+     NOT EXISTS "${SUEWS_ROOT}/lib/liberf_suews.so")
+    message(FATAL_ERROR "SUEWS_ROOT must contain include/erf_suews.h and lib/liberf_suews.so")
+  endif()
+  add_library(SUEWS::Adapter SHARED IMPORTED)
+  set_target_properties(SUEWS::Adapter PROPERTIES
+    IMPORTED_LOCATION "${SUEWS_ROOT}/lib/liberf_suews.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${SUEWS_ROOT}/include")
+  message(STATUS "Using external SUEWS adapter: ${SUEWS_ROOT}")
 endif()
 
 ########################## NOAH-MP ##################################

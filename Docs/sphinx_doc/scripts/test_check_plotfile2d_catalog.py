@@ -124,6 +124,16 @@ class CheckerTests(unittest.TestCase):
         cpp, rst = self.write_pair()
         self.assertEqual(checker.check_catalog(cpp, rst), (2, 3))
 
+    def test_optional_provider_must_be_typed(self):
+        source = cpp_fixture().replace("Geometry", "LandSurface").replace(
+            "AlwaysAvailable}", "AlwaysAvailable, LandSurfaceType::SUEWS}"
+        )
+        cpp, rst = self.write_pair(cpp_text=source, rst_text=rst_fixture(category="LandSurface"))
+        self.assertEqual(checker.check_catalog(cpp, rst), (2, 3))
+        cpp.write_text(source.replace("LandSurfaceType::", ""), encoding="utf-8")
+        with self.assertRaisesRegex(checker.CatalogCheckError, r"candidate C\+\+ descriptors"):
+            checker.parse_cpp_catalog(cpp)
+
     def test_duplicate_fixed_begin_marker_fails(self):
         lines = [checker.FIXED_CATALOG_BEGIN, checker.FIXED_CATALOG_BEGIN, checker.FIXED_CATALOG_END]
         with self.assertRaisesRegex(checker.CatalogCheckError, "exactly one begin marker"):

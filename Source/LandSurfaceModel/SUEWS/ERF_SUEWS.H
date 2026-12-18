@@ -11,6 +11,7 @@
 // One adapter context per horizontal cell, independent of AMReX box order.
 class SuewsSurface final : public NullSurf {
 public:
+    SuewsSurface ();
     void Define (SolverChoice&) override;
     void Init (const int&, const amrex::MultiFab&, const amrex::Geometry&,
                const amrex::Geometry&, amrex::Vector<amrex::BCRec>&,
@@ -26,11 +27,18 @@ public:
     amrex::MultiFab* Lsm_Data_Ptr (const int& n) override { return &fields.at(n); }
     std::string Lsm_DataName (const int& n) override { return names.at(n); }
     int Lsm_DataIndex (std::string name) override;
+    const LandSurfaceExchange* Lsm_Exchange () const override { return &completed; }
+    std::optional<AppliedLandFluxes> Lsm_Applied_Fluxes () const override;
     amrex::Geometry Lsm_Geom () override { return surface; }
+    bool Get_Update_Status () override
+    {
+        return stride > 0 && steps > 0 && steps % stride == 0;
+    }
     int Get_LSM_Step () const override { return steps; }
     void Set_LSM_Step (int n) override { steps = n; }
+    std::string Lsm_Restart_Name () const override { return "suews_restart"; }
     void Write_Lsm_Restart (const std::string&) const override;
-    void Read_Lsm_Restart (const std::string&) override;
+    void Read_Lsm_Restart (const std::string&, int) override;
 
 private:
     // ERF writes these fields with the atmospheric checkpoint. Include partial
@@ -39,6 +47,12 @@ private:
                  QH, Evap, Ustar, HeatAdded, WaterAdded, Count };
     static const std::array<std::string, Count> names;
     std::array<amrex::MultiFab, Count> fields;
+    // One checkpoint allocation, three disjoint views. Only named exchange
+    // components are public. Keep the two last-step fluxes separate.
+    amrex::MultiFab snapshot;
+    LandSurfaceExchange completed;
+    amrex::MultiFab applied_theta, applied_vapour;
+    bool applied = false;
     amrex::Geometry surface;
     using Column = std::pair<int,int>;
     using Context = std::unique_ptr<void, decltype(&erf_suews_destroy)>;
@@ -48,13 +62,13 @@ private:
     std::string yaml;
     std::time_t epoch{};
     int grid_id{}, steps{}, stride{}, offset{};
-    double dt{}, dz{}, cp{};
+    double dt{}, dz{}, cp{}, height{};
     bool feedback{}, radiation{}, diagnostics{};
 
     void apply_fluxes (amrex::MultiFab&, amrex::MultiFab&, amrex::MultiFab&);
     void exchange (const amrex::MultiFab&, const amrex::MultiFab&, const amrex::MultiFab&,
                    const SurfacePrecipAccumulationSource&);
-    std::string restart_header () const;
+    std::string restart_header (int version) const;
 };
 
 #endif

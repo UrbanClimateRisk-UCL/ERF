@@ -10,6 +10,7 @@
 #include "Diagnostics/ERF_NearSurfaceDiagnostics.H"
 #include "ERF_EpochTime.H"
 #include "ERF_SrcHeaders.H"
+#include "ERF_SurfaceDiagnosticSource.H"
 #include "ERF_StormDiagnostics.H"
 #include "ERF_TerrainMetrics.H"
 #include "ERF_Utils.H"
@@ -129,7 +130,7 @@ ERF::setPlotVariables2D (const std::string& pp_plot_var_names, Vector<std::strin
 
     const bool has_surface_layer =
         phys_bc_type[Orientation(Direction::z, Orientation::low)] == ERF_BC::surface_layer;
-    const auto active_lsm_names = lsm.Get_DataNames();
+    const auto active_lsm_names = lsm.Get_DiagnosticNames();
     const auto available_names = plotfile2d::available_diagnostic_names(solverChoice,
                                                                          has_surface_layer,
                                                                          active_lsm_names);
@@ -235,6 +236,15 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
         // remains the fallback for non-SHOC configurations.
         if (!pblh_source && m_SurfaceLayer) {
             pblh_source = m_SurfaceLayer->get_pblh(lev);
+        }
+
+        // Direct state updates bypass the SurfaceLayer/SFS arrays. Use
+        // the provider's last applied conservative fluxes, never its next
+        // pending exchange. The common conversion helpers still own units.
+        const auto applied = lsm.Get_Applied_Fluxes(lev);
+        if (applied) {
+            sens_flux_source = applied->rhotheta;
+            laten_flux_source = applied->rhoqv;
         }
 
         if (containerHasElement(plot_var_names, "z_surf")) {
@@ -516,10 +526,17 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
         if (containerHasElement(plot_var_names, "integrated_qg")) { mf_comp++; }
 
         if (containerHasElement(plot_var_names, "surface_diagnostic_source")) {
-            plotfile2d::fill_component_from_klevel_or_value(
-                mf[lev], mf_comp,
-                m_SurfaceLayer ? m_SurfaceLayer->get_surface_diagnostic_source(lev) : nullptr,
-                0, 0);
+            using namespace surface_diagnostics;
+            if (applied) {
+                const auto source = (applied->rhotheta || applied->rhoqv)
+                    ? SurfaceDiagnosticSource::LSMLand : SurfaceDiagnosticSource::Missing;
+                plotfile2d::fill_component_with_value(mf[lev], mf_comp, to_plot_value(source));
+            } else {
+                plotfile2d::fill_component_from_klevel_or_value(
+                    mf[lev], mf_comp,
+                    m_SurfaceLayer ? m_SurfaceLayer->get_surface_diagnostic_source(lev) : nullptr,
+                    0, 0);
+            }
             mf_comp++;
         } // surface_diagnostic_source
 
@@ -556,6 +573,7 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
         // Land-surface provider fields use the generic LandSurface name/index
         // interface. The catalog supplies metadata; this block only assembles
         // stored values and translates provider sentinels.
+        const auto* exchange = lsm.Get_Exchange(lev);
         int temperature_2m_comp = -1;
         int mixing_ratio_2m_comp = -1;
         int near_surface_source_comp = -1;
@@ -580,8 +598,20 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
                 continue;
             }
 
-            plotfile2d::fill_land_surface_component_from_klevel_or_missing(
-                mf[lev], mf_comp, lsm.Get_Data_Ptr(lev, name), 0, -999);
+            if (exchange) {
+                // Published exchange components already use the output
+                // convention. Integrated cooling can be below -9990 J/m^2,
+                // so a range check for raw provider sentinels is unsafe.
+                const auto& names = exchange->names;
+                const auto pos = std::find(names.begin(), names.end(), name);
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(pos != names.end(),
+                                                  "Missing land surface exchange component");
+                plotfile2d::fill_component_from_klevel(
+                    mf[lev], mf_comp, exchange->values, 0, int(pos - names.begin()));
+            } else {
+                plotfile2d::fill_land_surface_component_from_klevel_or_missing(
+                    mf[lev], mf_comp, lsm.Get_Data_Ptr(lev, name), 0, -999);
+            }
             ++mf_comp;
         }
 
@@ -681,6 +711,12 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
 #ifdef ERF_USE_NETCDF
     } else if (plotfile_type == PlotFileType::Netcdf) {
         const int l_which = 0;
+        const bool dated = start_time != 0.0 || ParmParse().contains("start_datetime");
+        const plotfile2d::NetCDFMetadata metadata{
+            output_descriptors,
+            dated ? "seconds since " + getTimestamp(start_time, "%Y-%m-%d %H:%M:%S UTC", false)
+                  : "seconds"
+        };
         for (int lev = 0; lev <= finest_level; ++lev) {
             const Real* p_lo = my_geom[lev].ProbLo();
             const Real* p_hi = my_geom[lev].ProbHi();
@@ -688,11 +724,11 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
             writeNCPlotFile(lev, l_which, plotfilename, GetVecOfConstPtrs(mf),
                             varnames, istep,
                             {p_lo[0],p_lo[1],p_lo[2]},
-                            {p_hi[0],p_hi[1],dx[2]},
+                            {p_hi[0],p_hi[1],p_hi[2]},
                             {dx[0],dx[1],dx[2]}, my_geom[lev].Domain(),
                             static_cast<Real>(t_new[lev]),
                             static_cast<Real>(start_bdy_time), solverChoice,
-                            zlevels_stag[lev]);
+                            zlevels_stag[lev], &metadata);
         }
 #endif
     } else {

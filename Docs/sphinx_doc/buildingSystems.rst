@@ -191,6 +191,10 @@ Set build variables in the ``GNUmakefile``:
         - Enables Noah-MP land surface model (requires ``USE_NETCDF=TRUE``)
         - FALSE
         - TRUE/FALSE
+      * - ``USE_SUEWS``
+        - Links the external :ref:`SUEWS adapter <CouplingToSUEWS>` installed at ``SUEWS_ROOT``
+        - TRUE with a prefix, otherwise FALSE
+        - TRUE/FALSE
       * - ``USE_RRTMGP``
         - Enables RRTMGP radiation model (sets ``USE_KOKKOS=TRUE``, ``USE_NETCDF=TRUE``)
         - FALSE
@@ -570,14 +574,22 @@ CMake can also generate makefiles for the Ninja build system for faster compilat
      - Enables Noah-MP land surface model (requires ``ERF_ENABLE_NETCDF=ON``)
      - OFF
      - ON/OFF
+   * - ``ERF_ENABLE_SUEWS``
+     - Links the external :ref:`SUEWS adapter <CouplingToSUEWS>` for double precision CPU builds
+     - ON with a prefix, otherwise OFF
+     - ON/OFF
+   * - ``SUEWS_ROOT``
+     - Installation prefix with ``include/erf_suews.h`` and ``lib/liberf_suews.so``
+     - Empty
+     - Path string
    * - ``ERF_ENABLE_RRTMGP``
      - Enables RRTMGP radiation model (requires ``ERF_ENABLE_NETCDF=ON``, ``ERF_ENABLE_MPI=ON``)
      - OFF
      - ON/OFF
-      * - Native SHOC
-        - Builds the in-tree SHOC path and selects it at runtime with ``erf.pbl_type = NATIVE_SHOC``
-        - Always built
-        - N/A
+   * - Native SHOC
+     - Builds the in-tree SHOC path and selects it at runtime with ``erf.pbl_type = NATIVE_SHOC``
+     - Always built
+     - N/A
    * - ``ERF_ENABLE_EAMXX_SHOC``
      - Enables optional EAMxx SHOC turbulence model (requires ``ERF_ENABLE_MPI=ON`` and EKAT/Kokkos/EAMxx dependencies)
      - OFF
@@ -641,6 +653,11 @@ CMake can also generate makefiles for the Ninja build system for faster compilat
    * ``ERF_ENABLE_NOAHMP`` - NOAHMP land surface model
 
      - Requires the NetCDF Fortran library
+
+   * ``ERF_ENABLE_SUEWS`` - external SUEWS land surface model
+
+     - Requires the adapter installation prefix in ``SUEWS_ROOT``.
+     - See :ref:`CouplingToSUEWS` for a Linux build with parallel NetCDF output.
 
    **GPU Acceleration**
 

@@ -144,9 +144,14 @@ KCL has nine gap-filled wind intervals and five for pressure.
 
 ## Run the atmospheric columns
 
+The [London example](../../../Docs/sphinx_doc/CouplingToSUEWS.rst) follows
+one exchange from the SUEWS library to the ERF update and shows how to
+compare the half-hour mean with the tower observation.
+
 Use the [ERF CPU executable](../SUEWS/README.md) linked to the same library.
 After the offline check above, keep `WORK` pointing to that result and set
-`EXE` to the absolute path to `erf_exec`. Run these commands from the ERF root.
+`EXE` to the absolute path to `erf_exec`. For the commands below, build
+with `NETCDF=ON`, MPI and parallel NetCDF-C. Run from the ERF root.
 
 ```sh
 set -e
@@ -155,12 +160,12 @@ for rain in tower erf; do
     make -C "$case_dir" prepare WORK="$WORK/$rain" SUEWS_ROOT="$SUEWS_ROOT" INPUTS="$INPUTS"
     for site in UK-KCL UK-SWN; do
         for feedback in false true; do
-            make -C "$case_dir" column WORK="$WORK/$rain" EXE="$EXE" \
+            make -C "$case_dir" column FORMAT=netcdf WORK="$WORK/$rain" EXE="$EXE" \
                 SITE="$site" RAIN="$rain" FEEDBACK="$feedback"
         done
     done
 done
-make -C "$case_dir" compare WORK="$WORK/comparison" OFFLINE="$WORK" \
+make -C "$case_dir" compare FORMAT=netcdf WORK="$WORK/comparison" OFFLINE="$WORK" \
     TOWER="$WORK/tower" ERF_RAIN="$WORK/erf"
 ```
 
@@ -187,9 +192,10 @@ It writes `metrics.csv`, `rain.csv` and `fluxes.png` in `comparison`.
 ### Atmospheric results
 
 Mean absolute errors in W/m² use the same measured pairs as the offline
-results above. Off advances SUEWS without returning fluxes. On applies
-the previous exchange to the atmosphere. The rainfall totals include the
-initial day, whereas heat flux errors exclude it.
+results above. With feedback off, ERF advances SUEWS and records its fluxes
+without applying them to the atmosphere. With feedback on, ERF applies the
+previous exchange. The rainfall totals include the initial day, whereas
+heat flux errors exclude it.
 
 | Rain source | Feedback | London QH | London QE | Swindon QH | Swindon QE |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -210,6 +216,44 @@ An earlier trial with the extrapolated rain boundary produced 580.71 and
 replay accounted for 571.87 and 2,477.65 mm. Those trials are excluded.
 The [wet-top regression](../SUEWS/check.py) exercises the closed boundary
 and compares the legacy setting against an independent control.
+
+## Read or rescore a native grid
+
+In `FORMAT=netcdf` runs the driver requests ERF's first 2D stream every
+30 steps and turns off the text trace. For a tower-rain run the
+directory `$WORK/tower/column/UK-KCL/true` contains a startup file and
+2,304 exchange files from `surface00030_d01.nc` to `surface69120_d01.nc`.
+Each has one time, stored in `current_time` in seconds with a UTC origin
+in `current_time_units`. Use `[0, j, i]` for
+the bottom slab. The [London guide](../../../Docs/sphinx_doc/CouplingToSUEWS.rst)
+reads two consecutive files and checks QH against the tower.
+
+The driver checks all 16 cells before scoring one column. To score a
+different column without running ERF again, give its zero-based i and j.
+
+```sh
+make -C "$case_dir" host FORMAT=netcdf WORK="$WORK/tower" SITE=UK-KCL \
+    FEEDBACK=true COLUMN="1 2"
+```
+
+The default source is the run directory for the requested site and
+feedback setting. Set `SURFACE_DIR` to read another directory with
+the same configuration. Check `exchanges.csv`, `metrics.csv`,
+`pairs.csv`, `diurnal.csv` and `scores.json` under
+`$WORK/tower/host_on/UK-KCL/i1_j2/`. The digest in `scores.json`
+includes the startup file. The results for a given site, feedback
+setting and column share a path. Keep different experiments in
+separate work directories.
+
+For builds without NetCDF, `FORMAT=log` remains the default for
+`column`, `host` and `compare`. To compare two independent runs of
+the same case at cell (0, 0), set `LOG_WORK` to the corresponding
+log-based experiment directory and run the following check.
+
+```sh
+make -C "$case_dir" check-surface WORK="$WORK/tower" LOG_WORK="$LOG_WORK" \
+    SITE=UK-KCL FEEDBACK=true
+```
 
 ## Score an existing ERF log
 

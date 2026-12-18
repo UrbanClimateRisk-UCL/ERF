@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -5,11 +6,13 @@
 
 #include <AMReX_Utility.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_ParallelContext.H>
 
 #include "ERF_Constants.H"
 #include "ERF_DataStruct.H"
 #include "ERF_NCPlotFile.H"
 #include "ERF_NCInterface.H"
+#include "ERF_Plotfile2DSampledLevel.H"
 
 using namespace amrex;
 
@@ -25,7 +28,8 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                  const double& time,
                  const double& start_bdy_time,
                  const SolverChoice& solverChoice,
-                 const Vector<Real>& zlevels_stag)
+                 const Vector<Real>& zlevels_stag,
+                 const plotfile2d::NetCDFMetadata* metadata)
 {
     //
     // Set the full IO path for NetCDF output
@@ -48,7 +52,6 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                                            amrex::ParallelContext::CommunicatorSub(), MPI_INFO_NULL);
 
     auto ba = plotMF[lev]->boxArray();
-    auto dm = plotMF[lev]->DistributionMap();
 
     int nblocks = ba.size();
 
@@ -56,7 +59,7 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
     int ny = subdomain.length(1);
     int nz = subdomain.length(2);
 
-    int num_pts = nx*ny*nz;
+    const auto num_pts = static_cast<std::size_t>(subdomain.numPts());
 
     int n_data_items = plotMF[lev]->nComp();
 
@@ -96,8 +99,23 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
     ncf.def_var("y_grid", NC_DOUBLE, {np_name});
     ncf.def_var("z_grid", NC_DOUBLE, {np_name});
 
+    // The 2D writer supplies the same descriptors used by the AMReX
+    // metadata sidecar. Ordinary 3D streams keep their existing schema.
+    AMREX_ALWAYS_ASSERT(!metadata || metadata->fields.size() == plot_var_names.size());
     for (int i = 0; i < plot_var_names.size(); i++) {
         ncf.def_var(plot_var_names[i], NC_DOUBLE, {nz_name, ny_name, nx_name});
+        if (metadata) {
+            const auto& field = metadata->fields[i];
+            AMREX_ALWAYS_ASSERT(field.name == plot_var_names[i]);
+            const auto var = ncf.var(field.name);
+            var.put_attr("units", field.units);
+            var.put_attr("long_name", field.long_name);
+            // Zero is a valid value for fields whose optional source
+            // defaults to zero. Avoid masking it in NetCDF readers.
+            if (field.missing_policy == plotfile2d::MissingPolicy::FillMinus999WhenUnavailable) {
+                var.put_attr("missing_value", std::vector<double>{field.missing_value});
+            }
+        }
     }
 
     ncf.exit_def_mode();
@@ -116,7 +134,10 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
     ncf.put_attr("number_variables", std::vector<int>{n_data_items});
     ncf.put_attr("space_dimension", std::vector<int>{AMREX_SPACEDIM});
     ncf.put_attr("current_time", std::vector<double>{time});
+    // start_time is the existing boundary clock, which can be zero for a
+    // dated idealised case. Keep it separate from the simulation origin.
     ncf.put_attr("start_time", std::vector<double>{start_bdy_time});
+    if (metadata) { ncf.put_attr("current_time_units", metadata->time_units); }
     ncf.put_attr("CurrentLevel", std::vector<int>{lev});
 
     Real dx[AMREX_SPACEDIM];
@@ -166,80 +187,44 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
 
     ncf.put_attr("DefaultGeometry", std::vector<int>{amrex::DefaultGeometry().Coord()});
 
-    std::vector<Real> x_grid;
-    std::vector<Real> y_grid;
-    std::vector<Real> z_grid;
-    long unsigned goffset = 0;
-    long unsigned glen    = 0;
+    // Coordinate vectors have the same flattened (z,y,x) order as the
+    // fields below. AMReX box order and per-box origins are not grid indices.
+    // Divide this regular grid between ranks, irrespective of box ownership.
+    if (solverChoice.mesh_type == MeshType::ConstantDz ||
+        solverChoice.mesh_type == MeshType::StretchedDz) {
+        const auto rank = static_cast<std::size_t>(ParallelContext::MyProcSub());
+        const auto ranks = static_cast<std::size_t>(ParallelContext::NProcsSub());
+        const auto begin = num_pts * rank / ranks;
+        const auto end = num_pts * (rank + 1) / ranks;
+        auto x = ncf.var("x_grid");
+        auto y = ncf.var("y_grid");
+        auto z = ncf.var("z_grid");
+        x.par_access(NC_INDEPENDENT);
+        y.par_access(NC_INDEPENDENT);
+        z.par_access(NC_INDEPENDENT);
 
-    // *******************************************************************************
-    // NOTE: the (x,y,z) output here are for a mesh withOUT terrain-fitted coordinates
-    // *******************************************************************************
-    if (solverChoice.mesh_type == MeshType::ConstantDz) {
-        for (int i = 0; i < ba.size(); ++i) {
-            auto bx = ba[i];
-            if (subdomain.contains(bx)) {
-                x_grid.clear(); y_grid.clear(); z_grid.clear();
-                for (auto k3 = 0; k3 < bx.length(2); ++k3) {
-                    for (auto k2 = 0; k2 < bx.length(1); ++k2) {
-                        for (auto k1 = 0; k1 < bx.length(0); ++k1) {
-                            x_grid.push_back(prob_lo[0]+dx[0]*(static_cast<Real>(k1)+myhalf));
-                            y_grid.push_back(prob_lo[1]+dx[1]*(static_cast<Real>(k2)+myhalf));
-                            z_grid.push_back(prob_lo[2]+dx[2]*(static_cast<Real>(k3)+myhalf));
-                         }
-                    }
-                }
-
-                goffset += glen;
-                glen = bx.numPts();
-
-                auto nc_x_grid = ncf.var("x_grid");
-                auto nc_y_grid = ncf.var("y_grid");
-                auto nc_z_grid = ncf.var("z_grid");
-
-                nc_x_grid.par_access(NC_COLLECTIVE);
-                nc_y_grid.par_access(NC_COLLECTIVE);
-                nc_z_grid.par_access(NC_COLLECTIVE);
-
-                nc_x_grid.put(x_grid.data(), {goffset}, {glen});
-                nc_y_grid.put(y_grid.data(), {goffset}, {glen});
-                nc_z_grid.put(z_grid.data(), {goffset}, {glen});
-           }
-       }
-   }
-   else if (solverChoice.mesh_type == MeshType::StretchedDz)
-   {
-        for (int i = 0; i < ba.size(); ++i) {
-            auto bx = ba[i];
-            if (subdomain.contains(bx)) {
-                x_grid.clear(); y_grid.clear(); z_grid.clear();
-                for (auto k3 = 0; k3 < bx.length(2); ++k3) {
-                    for (auto k2 = 0; k2 < bx.length(1); ++k2) {
-                        for (auto k1 = 0; k1 < bx.length(0); ++k1) {
-                            x_grid.push_back(prob_lo[0]+dx[0]*(static_cast<Real>(k1)+myhalf));
-                            y_grid.push_back(prob_lo[1]+dx[1]*(static_cast<Real>(k2)+myhalf));
-                            z_grid.push_back(myhalf * (zlevels_stag[k3] + zlevels_stag[k3+1]));
-                         }
-                    }
-                }
-
-                goffset += glen;
-                glen = bx.numPts();
-
-                auto nc_x_grid = ncf.var("x_grid");
-                auto nc_y_grid = ncf.var("y_grid");
-                auto nc_z_grid = ncf.var("z_grid");
-
-                nc_x_grid.par_access(NC_COLLECTIVE);
-                nc_y_grid.par_access(NC_COLLECTIVE);
-                nc_z_grid.par_access(NC_COLLECTIVE);
-
-                nc_x_grid.put(x_grid.data(), {goffset}, {glen});
-                nc_y_grid.put(y_grid.data(), {goffset}, {glen});
-                nc_z_grid.put(z_grid.data(), {goffset}, {glen});
-           }
-       }
-   }
+        // Bound the working storage even for large single-rank 3D files.
+        constexpr std::size_t chunk = 256 * 1024;
+        const auto capacity = std::min(end - begin, chunk);
+        std::vector<Real> xc(capacity), yc(capacity), zc(capacity);
+        for (auto first = begin; first < end; first += chunk) {
+            const auto count = std::min(end - first, chunk);
+            for (std::size_t q = 0; q < count; ++q) {
+                const auto p = first + q;
+                const auto i = subdomain.smallEnd(0) + static_cast<int>(p % nx);
+                const auto j = subdomain.smallEnd(1) + static_cast<int>((p / nx) % ny);
+                const auto k = subdomain.smallEnd(2) + static_cast<int>((p / nx) / ny);
+                xc[q] = prob_lo[0] + dx[0] * (static_cast<Real>(i) + myhalf);
+                yc[q] = prob_lo[1] + dx[1] * (static_cast<Real>(j) + myhalf);
+                zc[q] = solverChoice.mesh_type == MeshType::StretchedDz
+                    ? myhalf * (zlevels_stag[k] + zlevels_stag[k+1])
+                    : prob_lo[2] + dx[2] * (static_cast<Real>(k) + myhalf);
+            }
+            x.put(xc.data(), {first}, {count});
+            y.put(yc.data(), {first}, {count});
+            z.put(zc.data(), {first}, {count});
+        }
+    }
 
    const int ncomp = plotMF[lev]->nComp();
 

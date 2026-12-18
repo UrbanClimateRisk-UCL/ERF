@@ -4,6 +4,9 @@ WORK ?=
 CASES = $(WORK)/cases
 SUEWS_ROOT ?=
 PREFIX ?=
+FORMAT ?= log
+COLUMN_DIR = $(WORK)/column/$(SITE)/$(FEEDBACK)
+SURFACE_DIR ?= $(COLUMN_DIR)
 
 .NOTPARALLEL:
 .PHONY: paths prepare replay offline evaluate host check plot
@@ -31,22 +34,30 @@ evaluate: paths
 	$(PYTHON) score.py offline "$(WORK)"
 
 host: paths
-	$(PYTHON) score.py host "$(WORK)" "$(SITE)" "$(LOG)" $(COLUMN)
+	$(PYTHON) score.py host "$(WORK)" "$(SITE)" "$(if $(filter netcdf,$(FORMAT)),$(SURFACE_DIR),$(LOG))" \
+	    $(COLUMN) --format "$(FORMAT)" $(if $(FEEDBACK),--feedback "$(FEEDBACK)")
 
 plot: paths
 	MPLCONFIGDIR="$(abspath $(WORK))/mpl" $(PYTHON) plot.py "$(WORK)"
 
 .PHONY: column
-# A separate WORK directory per rain source keeps scores and input decks together.
+# Use separate WORK directories for experiments with different rain sources or formats.
 column: paths
 	@case "$(FEEDBACK)" in true|false) ;; *) echo "Use FEEDBACK=true or false"; exit 1;; esac
 	@case "$(SITE)" in UK-KCL|UK-SWN) ;; *) echo "Unknown SITE"; exit 1;; esac
 	@test -x "$(EXE)" && test -f "$(CASES)/$(SITE)/case.json"
-	$(PYTHON) column.py "$(CASES)/$(SITE)" "$(WORK)/column/$(SITE)/$(FEEDBACK)" --rain "$(RAIN)"
-	cd "$(WORK)/column/$(SITE)/$(FEEDBACK)" && "$(abspath $(EXE))" inputs erf.suews.feedback=$(FEEDBACK) > "$(FEEDBACK).log" 2>&1
-	$(MAKE) host WORK="$(WORK)" SITE="$(SITE)" COLUMN="0 0" LOG="$(WORK)/column/$(SITE)/$(FEEDBACK)/$(FEEDBACK).log"
+	$(PYTHON) column.py "$(CASES)/$(SITE)" "$(COLUMN_DIR)" --rain "$(RAIN)" --format "$(FORMAT)"
+	cd "$(COLUMN_DIR)" && "$(abspath $(EXE))" inputs erf.suews.feedback=$(FEEDBACK) > "$(FEEDBACK).log" 2>&1
+	$(MAKE) host WORK="$(WORK)" SITE="$(SITE)" COLUMN="0 0" FORMAT="$(FORMAT)" FEEDBACK="$(FEEDBACK)" \
+	    LOG="$(COLUMN_DIR)/$(FEEDBACK).log" SURFACE_DIR="$(COLUMN_DIR)"
+
+.PHONY: check-surface
+check-surface:
+	@test -n "$(WORK)" && test -n "$(LOG_WORK)"
+	$(PYTHON) check_surface.py "$(WORK)" "$(LOG_WORK)" "$(SITE)" "$(FEEDBACK)"
 
 .PHONY: compare
 compare: paths
 	@test -n "$(OFFLINE)" && test -n "$(TOWER)" && test -n "$(ERF_RAIN)"
-	MPLCONFIGDIR="$(abspath $(WORK))/mpl" $(PYTHON) compare.py "$(WORK)" "$(OFFLINE)" "$(TOWER)" "$(ERF_RAIN)"
+	MPLCONFIGDIR="$(abspath $(WORK))/mpl" $(PYTHON) compare.py "$(WORK)" "$(OFFLINE)" "$(TOWER)" "$(ERF_RAIN)" \
+	    --format "$(FORMAT)"

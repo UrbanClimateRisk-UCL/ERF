@@ -27,7 +27,7 @@ adapter=Source/LandSurfaceModel/SUEWS/adapter
 root="$work/SUEWS"
 prefix="$work/prefix"
 git clone --no-checkout https://github.com/UMEP-dev/SUEWS.git "$root"
-git -C "$root" checkout --detach 96351d9672e7ab38eeaa510fd7e1b98d3b8da52c
+git -C "$root" checkout --detach "$(cat "$adapter/SUEWS_REVISION")"
 make -C "$adapter" SUEWS_ROOT="$root" PREFIX="$prefix" install
 make -C "$adapter" SUEWS_ROOT="$root" PREFIX="$prefix" smoke
 ```

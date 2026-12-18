@@ -7,7 +7,7 @@ import subprocess
 import numpy as np
 import pandas as pd
 
-PIN = "96351d9672e7ab38eeaa510fd7e1b98d3b8da52c"
+PIN = (Path(__file__).resolve().parents[3] / "Source/LandSurfaceModel/SUEWS/adapter/SUEWS_REVISION").read_text().strip()
 SITES = {"UK-KCL": "UK-KingsCollege", "UK-SWN": "UK-Swindon"}
 START = pd.Timestamp("2012-08-15 00:00")
 END = pd.Timestamp("2012-08-23 00:00")

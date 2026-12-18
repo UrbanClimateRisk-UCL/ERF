@@ -1,9 +1,12 @@
 #ifndef ERF_PLOTFILE2DCATALOG_H_
 #define ERF_PLOTFILE2DCATALOG_H_
 
+#include <optional>
 #include <string>
 
 #include <AMReX_Vector.H>
+
+enum class LandSurfaceType : int;
 
 namespace plotfile2d
 {
@@ -76,6 +79,34 @@ enum class DiagnosticID
     Temperature2m,
     WaterVaporMixingRatio2m,
     NearSurfaceDiagnosticSource,
+    SuewsExchangeTime,
+    SuewsGridId,
+    SuewsHeight,
+    SuewsFeedback,
+    SuewsWindSpeed,
+    SuewsRelativeHumidity,
+    SuewsAirTemperature,
+    SuewsPressure,
+    SuewsRain,
+    SuewsQh,
+    SuewsQe,
+    SuewsEvaporation,
+    SuewsUStar,
+    SuewsSurfaceTemperature,
+    SuewsHeatAdded,
+    SuewsWaterAdded,
+    SuewsRhoTheta,
+    SuewsRhoQv,
+    SuewsCumulative,
+    SuewsQn,
+    SuewsQf,
+    SuewsQs,
+    SuewsRunoff,
+    SuewsSwUp,
+    SuewsLwUp,
+    SuewsQhApplied,
+    SuewsZ0m,
+    SuewsZdm,
     DynamicSoilBase
 };
 
@@ -108,6 +139,9 @@ struct DiagnosticDescriptor
     const char* units;
     DiagnosticCategory category;
     MissingPolicy missing_policy;
+    // Shared fields are selected by provider inventory alone. A private
+    // field additionally requires the named scheme, even for a fallback list.
+    std::optional<LandSurfaceType> required_lsm = std::nullopt;
 };
 
 const amrex::Vector<DiagnosticDescriptor>& diagnostic_catalog ();

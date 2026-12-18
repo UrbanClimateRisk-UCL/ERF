@@ -70,8 +70,18 @@ NOAHMP::Write_Lsm_Restart (const std::string& dir) const
 }
 
 void
-NOAHMP::Read_Lsm_Restart (const std::string& dir)
+NOAHMP::Read_Lsm_Restart (const std::string& dir, int /*host_step*/)
 {
+    // Legacy checkpoints only contain the host MultiFabs. Keep the
+    // initialisation from wrfinput in that case, as on earlier ERF runs.
+    if (!amrex::FileExists(dir + "/Level_0.nc")) {
+        if (m_lev == 0) {
+            amrex::Print() << "Warning: legacy checkpoint without noahmp_restart; "
+                           << "NoahMP prognostic state cold-initialized from wrfinput "
+                           << "(land trajectory will differ from cold start)." << std::endl;
+        }
+        return;
+    }
     // Same collective-scope split as Write_Lsm_Restart.
     with_land_comm([&dir](NoahmpIO_type& noahmpio) { noahmpio.ReadRestart(dir); });
 
@@ -84,5 +94,8 @@ NOAHMP::Read_Lsm_Restart (const std::string& dir)
             amrex::VisMF::Read(*mf, name);
             m_precip_accum_restored[s] = std::move(mf);
         }
+    }
+    if (m_lev == 0) {
+        amrex::Print() << "Restored full NoahMP prognostic state from " << dir << std::endl;
     }
 }

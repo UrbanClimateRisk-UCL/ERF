@@ -245,7 +245,7 @@ configuration and runtime details that cannot be inferred from metadata alone.
      - ``LandSurface``
      - ``K``
      - ``FillMinus999WhenUnavailable``
-     - Noah-MP radiative surface temperature
+     - Effective radiative surface temperature
    * - ``sfc_emis``
      - ``LandSurface``
      - ``1``
@@ -280,7 +280,7 @@ configuration and runtime details that cannot be inferred from metadata alone.
      - ``LandSurface``
      - ``W m^-2``
      - ``FillMinus999WhenUnavailable``
-     - Downwelling shortwave flux supplied to Noah-MP
+     - Downwelling shortwave flux at the surface
    * - ``sw_flux_dn_dir_vis``
      - ``LandSurface``
      - ``W m^-2``
@@ -305,7 +305,7 @@ configuration and runtime details that cannot be inferred from metadata alone.
      - ``LandSurface``
      - ``W m^-2``
      - ``FillMinus999WhenUnavailable``
-     - Downwelling longwave flux supplied to Noah-MP
+     - Downwelling longwave flux at the surface
    * - ``grdflx``
      - ``LandSurface``
      - ``W m^-2``
@@ -381,6 +381,146 @@ configuration and runtime details that cannot be inferred from metadata alone.
      - ``1``
      - ``AlwaysAvailable``
      - Source code for the unified near-surface diagnostic bundle
+   * - ``suews_exchange_time``
+     - ``LandSurface``
+     - ``s``
+     - ``FillMinus999WhenUnavailable``
+     - Elapsed time at the end of the last completed SUEWS exchange
+   * - ``suews_grid_id``
+     - ``LandSurface``
+     - ``1``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS grid identifier
+   * - ``suews_height``
+     - ``LandSurface``
+     - ``m``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS forcing height above ground
+   * - ``suews_feedback``
+     - ``LandSurface``
+     - ``1``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS feedback to ERF (0 off, 1 on)
+   * - ``suews_wind_ms``
+     - ``LandSurface``
+     - ``m/s``
+     - ``FillMinus999WhenUnavailable``
+     - Wind speed supplied to SUEWS
+   * - ``suews_rh_pct``
+     - ``LandSurface``
+     - ``%``
+     - ``FillMinus999WhenUnavailable``
+     - Relative humidity supplied to SUEWS
+   * - ``suews_tair_c``
+     - ``LandSurface``
+     - ``degC``
+     - ``FillMinus999WhenUnavailable``
+     - Air temperature supplied to SUEWS
+   * - ``suews_pressure_hpa``
+     - ``LandSurface``
+     - ``hPa``
+     - ``FillMinus999WhenUnavailable``
+     - Air pressure supplied to SUEWS
+   * - ``suews_rain_mm``
+     - ``LandSurface``
+     - ``mm``
+     - ``FillMinus999WhenUnavailable``
+     - Rainfall supplied to SUEWS over the exchange interval
+   * - ``suews_qh``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS sensible heat flux
+   * - ``suews_qe``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS latent heat flux
+   * - ``suews_evap_mm``
+     - ``LandSurface``
+     - ``mm``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS evaporation over the exchange interval
+   * - ``suews_ustar``
+     - ``LandSurface``
+     - ``m/s``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS friction velocity
+   * - ``suews_tsurf_c``
+     - ``LandSurface``
+     - ``degC``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS surface temperature
+   * - ``suews_heat_added``
+     - ``LandSurface``
+     - ``J m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - Heat added to ERF by SUEWS over the exchange interval
+   * - ``suews_water_added``
+     - ``LandSurface``
+     - ``kg m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - Water added to ERF by SUEWS over the exchange interval
+   * - ``suews_rho_theta``
+     - ``LandSurface``
+     - ``kg K m^-3``
+     - ``FillMinus999WhenUnavailable``
+     - ERF dry air density times potential temperature at SUEWS exchange
+   * - ``suews_rho_qv``
+     - ``LandSurface``
+     - ``kg m^-3``
+     - ``FillMinus999WhenUnavailable``
+     - ERF water vapour density at SUEWS exchange
+   * - ``suews_cumulative``
+     - ``LandSurface``
+     - ``mm``
+     - ``FillMinus999WhenUnavailable``
+     - Total precipitation supplied to SUEWS since model start
+   * - ``suews_qn``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS net all-wave radiation
+   * - ``suews_qf``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS anthropogenic heat flux
+   * - ``suews_qs``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS heat storage flux
+   * - ``suews_runoff_mm``
+     - ``LandSurface``
+     - ``mm``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS runoff generated over the exchange interval
+   * - ``suews_sw_up``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS upwelling shortwave flux
+   * - ``suews_lw_up``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS upwelling longwave flux
+   * - ``suews_qh_applied``
+     - ``LandSurface``
+     - ``W m^-2``
+     - ``FillMinus999WhenUnavailable``
+     - Mean sensible heat flux applied to ERF by SUEWS over the exchange interval
+   * - ``suews_z0m``
+     - ``LandSurface``
+     - ``m``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS roughness length for momentum
+   * - ``suews_zdm``
+     - ``LandSurface``
+     - ``m``
+     - ``FillMinus999WhenUnavailable``
+     - SUEWS zero-plane displacement height
 .. END ERF BUILT-IN 2D DIAGNOSTIC CATALOG
 
 .. note::
@@ -435,7 +575,7 @@ The selection contract and the value written after selection are separate:
        Shuell correction.
    * - ``surface_diagnostic_source``
      - Selectable: fixed request name.
-     - Value: categorical code ``0`` through ``6``; code ``0`` means no source, including when SurfaceLayer is absent.
+     - Value: categorical code ``0`` through ``6``; code ``0`` means no source. A direct land surface update can supply code ``2`` without SurfaceLayer.
    * - ``sensible_heat_flux``, ``latent_heat_flux``
      - Selectable: fixed request names.
      - Value: the selected conservative sources converted to energy-flux units; ``-999`` when unavailable.
@@ -464,7 +604,7 @@ The selection contract and the value written after selection are separate:
      - Selectable: the active moisture model exposes the corresponding conserved mass component.
      - Value: the corresponding column water path. An unsupported species is skipped during request validation.
    * - Fixed land-surface provider names from ``t_sfc`` through ``noahmp_vegetation_fraction``
-     - Selectable: the active land-surface inventory contains the exact name.
+     - The active land-surface inventory contains the exact name. With an empty inventory, only Noah-MP can select this group.
      - Value: finite provider values pass through when valid; absent, nonfinite, or sentinel values become ``-999``. Valid zero and signed values pass through when the field permits them. Raw fields never use MOST fallback.
    * - ``temperature_2m``
      - Selectable: a Noah-MP or SurfaceLayer pathway exists.
@@ -475,6 +615,71 @@ The selection contract and the value written after selection are separate:
    * - ``near_surface_diagnostic_source``
      - Selectable: a Noah-MP or SurfaceLayer pathway exists, including a dry source-only request.
      - Value: categorical code ``0`` through ``6``; its ``AlwaysAvailable`` metadata policy records ``missing_value: null``.
+   * - All ``suews_`` fields
+     - SUEWS is active and its inventory contains the exact name.
+     - ERF writes the last completed exchange, with ``-999`` before the first exchange.
+
+.. _sec:Plotfile2DSUEWS:
+
+SUEWS exchange diagnostics
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In the :ref:`London example <SUEWSLondon>` the SUEWS provider reports
+28 fields with the ``suews_`` prefix and four
+shared land-surface fields. On a fresh start all 32 contain ``-999`` until
+the first exchange at 300 s. Each exchange updates the whole set, including
+the grid identifier, forcing height and feedback flag. ERF writes these as
+real-valued fields and retains the values until the next exchange.
+``suews_exchange_time`` gives the interval end in seconds since model start.
+Use it to identify repeated samples when output is more frequent than the
+exchange.
+
+Wind speed, relative humidity, air temperature and pressure are sampled at
+the end of the interval. ``sw_flux_dn`` and ``lw_flux_dn`` are interval means.
+SUEWS returns the broadband surface ``albedo``. The effective radiative
+temperature ``t_sfc`` is in kelvin. Both describe the completed SUEWS
+exchange. With feedback disabled, RRTMGP retains the initial surface values.
+With the OHM heat storage scheme,
+``suews_tsurf_c`` is the aerodynamic surface temperature in degrees Celsius.
+
+``suews_rain_mm``, ``suews_evap_mm`` and ``suews_runoff_mm`` are interval
+totals. Runoff is the amount generated before routing. ``suews_cumulative``
+tracks precipitation since model start, including prescribed tower rain.
+
+``suews_qh`` and ``suews_qe`` are positive upwards, ``suews_qn`` is positive
+downwards and ``suews_qs`` is positive into storage. With feedback enabled,
+the sensible heat flux returned at an exchange drives the following interval.
+``suews_heat_added`` and ``suews_water_added`` measure the changes applied to
+the lowest ERF cell over the interval just completed. ``suews_qh_applied``
+is that measured heat per unit area divided by 300 s.
+
+For the 4 × 4 London example with a 10 s time step, request output every
+30 steps to capture each exchange once. These settings select all 32 fields
+in the first 2D stream.
+
+.. code-block:: text
+
+   erf.plotfile2d_type_1 = netcdf
+   erf.plot2d_file_1     = surface
+   erf.plot2d_int_1      = 30
+   erf.plot2d_vars_1     = t_sfc sw_flux_dn lw_flux_dn albedo \
+                           suews_exchange_time suews_grid_id suews_height suews_feedback \
+                           suews_wind_ms suews_rh_pct suews_tair_c suews_pressure_hpa \
+                           suews_rain_mm suews_qh suews_qe suews_evap_mm suews_ustar \
+                           suews_tsurf_c suews_heat_added suews_water_added suews_rho_theta \
+                           suews_rho_qv suews_cumulative suews_qn suews_qf suews_qs \
+                           suews_runoff_mm suews_sw_up suews_lw_up suews_qh_applied \
+                           suews_z0m suews_zdm
+
+ERF writes ``surface00000_d01.nc`` at startup, ``surface00030_d01.nc`` at
+300 s and subsequent files through ``surface69120_d01.nc`` in the run
+directory. Each field has dimensions ``(nz, ny, nx) = (1, 4, 4)`` with no
+time dimension. The global ``current_time`` attribute gives the output time
+in elapsed seconds. The companion ``current_time_units`` gives the UTC
+origin for a dated run, or ``seconds`` for a run without a date. The
+legacy ``start_time`` attribute records the boundary clock. Set
+``erf.plotfile2d_type_1 = amrex`` to write the same fields as native
+AMReX plotfiles.
 
 .. _sec:Plotfile2DSeaLevelPressure:
 
@@ -599,8 +804,19 @@ that ERF used. ``sens_flux`` and ``laten_flux`` are the legacy conservative
 scalar outputs. ``sensible_heat_flux`` and ``latent_heat_flux`` convert the
 same selected conservative sources to ``W m^-2`` with ``Cp_d`` and ``L_v``.
 
-For non-SHOC configurations and native SHOC host-diffusion mode, these outputs
-use the host vertical surface flux arrays. In native SHOC ``state_update`` mode,
+For a direct land surface update, ERF uses the changes to the conserved
+quantities on the last atmospheric step, multiplied by the bottom cell
+depth and divided by the step length. With SUEWS these changes are due to
+the held heat and water fluxes. The conversion of ``sens_flux`` uses
+``Cp_d`` alone. The interval energy in ``suews_heat_added`` also accounts for
+the local Exner function. The two heat diagnostics can therefore differ
+even during a single exchange interval. Before the first update and with
+feedback disabled, the four applied flux fields contain ``-999`` and
+``surface_diagnostic_source`` is zero. The SUEWS exchange fields still report
+the calculated fluxes after the first exchange.
+
+For schemes using host diffusion, these diagnostics use the host vertical
+surface flux arrays. In native SHOC ``state_update`` mode,
 SHOC consumes those surface fluxes before the host diffusion path clears the
 overlapping arrays. In that mode, the 2D flux diagnostics use SHOC's preserved
 consumed-flux snapshots, component by component. If the corresponding host flux
@@ -749,14 +965,14 @@ Surface diagnostic source codes
 --------------------------------
 
 ``surface_diagnostic_source`` is a cell-centered categorical diagnostic. It
-reports the source path used by the SurfaceLayer scalar diagnostic path. It
+reports the source of the applied scalar surface fluxes. It
 does not report fractional land-cover contributions. The same code table
 defines ``near_surface_diagnostic_source``; that field reports the request-
 aware source selected for the unified 2-m output bundle.
 
 If an input dataset contains fractional land information, this diagnostic still
-reports the categorical source used by ERF's active SurfaceLayer scalar flux
-path.
+reports the categorical source used by ERF. A SUEWS update to the bottom
+cell uses code ``2``, even with no SurfaceLayer.
 
 The fields do not describe fractional cover or complete staggered stress-face
 provenance. Consumers must compare the numeric code with this table rather than
@@ -813,9 +1029,12 @@ plotfile variables. Sampled-level outputs carry their own metadata record. The
 sidecar does not record the runtime source chosen at each cell. Source choice is
 carried by categorical output fields. It does not change field values.
 
-NetCDF 2D output uses the same variable names but does not write this JSON
-sidecar or sampled-level metadata attributes. The sidecar format version is
-``2``.
+NetCDF 2D output uses the same variable names. ERF writes ``units`` and
+``long_name`` as variable attributes. For ``FillMinus999WhenUnavailable``
+fields it sets ``missing_value`` to ``-999``. The other policies omit that
+attribute so that readers retain valid zeros. The JSON sidecar and the
+full sampled-level metadata records are specific to AMReX output. The
+sidecar format version is ``2``.
 
 Example built-in metadata:
 
