@@ -7,7 +7,10 @@ This page defines the source-selection and numerical contracts behind ERF's
 land-surface and unified 2-m diagnostics. For the complete list of built-in
 request names, canonical order, metadata, selection rules, and runtime value
 behavior, see :ref:`sec:Plotfile2DBuiltInCatalog` and
-:ref:`sec:Plotfile2DSelectionRules`.
+:ref:`sec:Plotfile2DSelectionRules`. For the five-minute SUEWS exchange
+and the fluxes applied to the lowest atmospheric cell, see
+:ref:`sec:Plotfile2DSUEWS`. Selecting SUEWS alone does not supply the
+unified 2-m fields.
 
 Unified 2-m fields and coherent source selection
 ------------------------------------------------

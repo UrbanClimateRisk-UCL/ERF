@@ -1937,16 +1937,19 @@ List of Parameters
 
    Noah-MP requires ``USE_NOAHMP=TRUE`` at build time. See :ref:`CouplingToNoahMP` for details.
 
-   The experimental SUEWS option in this research repository requires
-   ``SUEWS_ROOT`` pointing to an installed ERF adapter. It covers the whole
-   cell and requires an unforced bottom SlipWall. Set ``erf.suews.yaml``,
+   Build the experimental SUEWS option with ``ERF_ENABLE_SUEWS=ON`` in
+   CMake or ``USE_SUEWS=TRUE`` in GNU Make and set ``SUEWS_ROOT`` to the
+   installed adapter prefix. The scheme covers the whole cell and requires
+   an unforced bottom SlipWall. Set ``erf.suews.yaml``,
    ``erf.suews.grid_id``, ``erf.suews.height`` (metres above ground) and
    ``erf.suews.feedback``. Use Kessler with ``erf.kessler_closed_rain_top=true``,
    or Kessler_NoRain with interval depths (mm) in ``erf.suews.rain_mm``.
    Supply either RRTMGP radiation
    or interval means in ``erf.suews.sw_down`` and ``erf.suews.lw_down``
    (W m\ :sup:`−2`). See :ref:`CouplingToSUEWS` for the exchange diagram,
-   build instructions and London example. The
+   build instructions and London example. Use the standard
+   :ref:`2D plot controls <sec:Plotfile2DSUEWS>` to request the exchange
+   fields, independently of the optional ``erf.suews.diagnostics`` trace. The
    `SUEWS regression guide <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS>`_
    lists the full restrictions and verification tests.
 
