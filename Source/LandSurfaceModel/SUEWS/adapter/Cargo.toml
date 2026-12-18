@@ -1,0 +1,18 @@
+[package]
+name = "erf-suews"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Make links the verified external checkout here. Never vendor the kernel.
+suews_bridge = { path = "target/suews/src/suews_bridge", features = ["physics"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+tempfile = "3"
+rayon = "1"
