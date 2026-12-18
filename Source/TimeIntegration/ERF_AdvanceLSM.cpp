@@ -10,7 +10,8 @@ void ERF::advance_lsm (int lev,
                        const double& dt_advance)
 {
     if (solverChoice.lsm_type != LandSurfaceType::None) {
-        if (solverChoice.lsm_type == LandSurfaceType::NOAHMP) {
+        if (solverChoice.lsm_type == LandSurfaceType::NOAHMP ||
+            solverChoice.lsm_type == LandSurfaceType::SUEWS) {
             // Typed surface-precip accumulation sources from the active microphysics
             // scheme: borrowed const views of the scheme-native cumulative accumulators
             // plus their native->kg/m^2 (== water-equivalent mm) conversion factors.

@@ -160,6 +160,7 @@ option(ERF_ENABLE_NVHPC "Enable NVHPC" OFF)
 
 #Options for NOAH-MP
 option(ERF_ENABLE_NOAHMP "Enable Noah-MP" OFF)
+set(SUEWS_ROOT "" CACHE PATH "Installed ERF SUEWS adapter prefix (empty disables SUEWS)")
 
 #Other parameterizations
 option(ERF_ENABLE_WINDFARM "Enable wind farm parameterizations" OFF)

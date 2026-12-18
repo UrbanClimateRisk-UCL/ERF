@@ -82,7 +82,7 @@ AMREX_ENUM(WindFarmLocType,
 );
 
 AMREX_ENUM(LandSurfaceType,
-    SLM, MM5, NOAHMP, OceanSurf, None
+    SLM, MM5, NOAHMP, OceanSurf, None, SUEWS
 );
 
 AMREX_ENUM(RadiationType,

@@ -15,6 +15,9 @@
 #include "AMReX_WriteEBSurface.H"
 
 #include "ERF_EpochTime.H"
+#ifdef ERF_USE_SUEWS
+#include "ERF_SUEWS.H"
+#endif
 #include "ERF_Utils.H"
 #include "ERF_TerrainMetrics.H"
 #include "ERF_SrcHeaders.H"
@@ -2472,6 +2475,14 @@ ERF::ReadParameters ()
     } else if (solverChoice.lsm_type == LandSurfaceType::NOAHMP) {
         lsm.SetModel<NOAHMP>();
         Print() << "Noah-MP land surface model!\n";
+#endif
+    } else if (solverChoice.lsm_type == LandSurfaceType::SUEWS) {
+#ifdef ERF_USE_SUEWS
+        if (max_level != 0) { Abort("SUEWS requires amr.max_level = 0"); }
+        lsm.SetModel<SuewsSurface>();
+        Print() << "SUEWS external land surface model\n";
+#else
+        Abort("Rebuild ERF with SUEWS_ROOT to select SUEWS");
 #endif
     } else if (solverChoice.lsm_type == LandSurfaceType::OceanSurf) {
         lsm.SetModel<OceanSurf>();

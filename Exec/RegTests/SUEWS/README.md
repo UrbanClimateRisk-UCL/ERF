@@ -1,0 +1,173 @@
+# SUEWS as an external land surface library
+
+This is an experimental coupling in the UrbanClimateRisk-UCL research repository.
+One SUEWS instance represents the entire horizontal cell, including any water
+in its land-cover mix. ERF never multiplies the returned fluxes by an urban
+fraction. Noah-MP and SLUCM remain separate choices.
+
+## Reproduce the experiment
+
+Use Linux, a double precision CPU build, GNU Make, CMake, a C++20 compiler,
+Python with PyYAML for verification, and the
+[installed adapter](../../../Source/LandSurfaceModel/SUEWS/adapter/README.md)
+for [unmodified SUEWS](https://github.com/UMEP-dev/SUEWS/commit/96351d9672e7ab38eeaa510fd7e1b98d3b8da52c).
+The adapter's make targets take the source checkout as `SUEWS_ROOT`. **ERF
+takes the installation prefix** containing `include/erf_suews.h` and
+`lib/liberf_suews.so`. An empty prefix disables SUEWS. The executable calls
+the shared library directly. Python only prepares and checks the cases.
+
+Run from the ERF root in a checkout with the adapter present. Set `work` to
+a fresh absolute directory and `source` to the dedicated pinned SUEWS checkout
+described in the adapter instructions. Use paths without spaces.
+
+```sh
+git submodule update --init Submodules/AMReX
+adapter=Source/LandSurfaceModel/SUEWS/adapter
+case_dir=Exec/RegTests/SUEWS
+prefix="$work/prefix"
+make -C "$adapter" SUEWS_ROOT="$source" PREFIX="$prefix" install example
+kcl="$PWD/$adapter/target/kcl.yml"
+uv venv "$work/venv"
+uv pip install --python "$work/venv/bin/python" PyYAML
+export PATH="$work/venv/bin:$PATH"
+
+flags='-DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG"'
+make -C "$case_dir" BUILD="$work/control" CMAKE_FLAGS="$flags"
+make -C "$case_dir" BUILD="$work/host" SUEWS_ROOT="$prefix" CMAKE_FLAGS="$flags"
+make -C "$case_dir" check BUILD="$work/host" KCL="$kcl" \
+    BASELINE="$work/control/Exec/erf_exec" OUTPUT="$work/prescribed"
+```
+
+The control and host must use the same compiler and optimisation flags for
+exact comparisons. The case GNUmakefile drives CMake's Unix Makefiles with
+eight jobs. The existing ERF GNU Make route also accepts the prefix directly.
+
+```sh
+make -C Exec -j8 USE_MPI=FALSE USE_NETCDF=FALSE SUEWS_ROOT="$prefix"
+make -C "$case_dir" check EXE="$PWD/Exec/ERF3d.gnu.TEST.SUEWS.ex" \
+    KCL="$kcl" OUTPUT="$work/gnu"
+```
+
+For interactive radiation, make MPI and NetCDF available first. The two
+additional submodules and the nested EKAT dependencies must be at the ERF
+gitlinks. The case uses the bundled 224/256 g-point gas and cloud tables.
+
+```sh
+git submodule update --init Submodules/RRTMGP Submodules/ekat
+git -C Submodules/ekat -c url.https://github.com/.insteadOf=git@github.com: \
+    submodule update --init
+make -C "$case_dir" BUILD="$work/rad" SUEWS_ROOT="$prefix" RRTMGP=ON \
+    CMAKE_FLAGS='-DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"'
+make -C "$case_dir" check BUILD="$work/rad" RRTMGP=ON KCL="$kcl" \
+    OUTPUT="$work/interactive"
+make -C "$case_dir" ranks BUILD="$work/rad" KCL="$kcl" OUTPUT="$work/ranks"
+```
+
+The ranks test uses two MPI slots and prescribed radiation. Set `MPIEXEC`
+to the local launcher with any required flags. It checks the native state
+of all 64 columns after switching from two ranks to one at 450 s and the
+128 subsequent exchanges against a continuous single-rank run.
+
+Each check requires a new output directory. It contains the exact input deck,
+dynamic linkage, run logs and native checkpoints. The `on` and `off` runs both
+advance the library. The `none` run selects ERF's null land surface. The
+`resumed` process reads `on/chk00225` during rain at 450 s. Deliberately
+invalid cases must fail with the expected diagnostic.
+
+## Forcing and feedback
+
+The 4 × 4 × 8 periodic test has 80 m layers and a moist lower layer with a
+dry cap. The test also sets a zero rain flux at the top boundary.
+The shallow atmosphere is a numerical test. Its radiation and weather are
+unsuitable for site evaluation. The mixed-cover KCL example uses grid 1,
+a 40 m forcing height, UTC and the supplied-longwave physics option. The
+script verifies these site coordinates in the resolved YAML. For other
+sites the operator must keep `erf.suews.height` and `erf.suews.utc_offset_minutes`
+(default 0) equal to the selected site's z and standard time offset. ERF checks the ABI version before creating handles, then checks
+both quantities with `erf_suews_metadata`. The forcing height must equal
+half the cell thickness.
+
+With Kessler, set `erf.kessler_closed_rain_top=true`. This sets only the top
+sedimentation flux to zero. Otherwise a wet top layer can act as a donor
+above the domain. The switch defaults to false for existing configurations.
+Alternatively, use `Kessler_NoRain` with `erf.suews.rain_mm`, one finite
+non-negative depth per 300 s interval starting at the original time origin.
+This represents an external water input to land. The two sources cannot be
+combined. See the [tower experiments](../SUEWS_UK/README.md).
+
+Set `erf.land_surface_model=SUEWS`. Only one flat, all-land, fully compressible
+level with vertically continuous boxes, horizontal periodicity and an
+unforced bottom SlipWall is supported. Use Kessler warm rain with end-of-step
+microphysics. Terrain, additional building or forest drag, MOST, file-based
+land masks and GPU execution are excluded. Start on a UTC five-minute
+boundary and choose a constant `erf.fixed_dt` dividing 300 s. A shortened
+last step is rejected. A partial interval can be checkpointed.
+
+After each 300 s the host samples the bottom cell and averages the opposing
+staggered velocities before taking the wind magnitude. ERF's moist equation
+of state gives air temperature and pressure. Vapour mixing ratio gives
+vapour pressure and relative humidity over liquid. The ABI receives m/s,
+percent, °C, hPa, the difference in the typed Kessler accumulation in mm,
+and mean incident SW and LW in W/m². The timestamp is the local standard
+time at the end of the interval. The first call here is 11:50.
+
+With `erf.suews.feedback=true`, the next 300 s consume these held fluxes in
+an operator-split update after microphysics. The first interval has zero
+land forcing. The last returned fluxes remain pending for continuation.
+For each atmospheric step of duration Δt the bottom cell receives
+
+```text
+Δ(ρd θ)  = Δt QH / (Δz cp Π)
+Δ(ρd qv) = Δt Evap / (300 Δz)
+```
+
+Π is the local pre-update Exner function. Evap is signed interval water
+depth in mm, equivalent to kg/m². QE is the latent energy diagnostic.
+Applying QE separately, adding QF again or removing rain again would
+double count transfers. SUEWS supplies friction velocity. ERF interpolates
+ρd u★² / max(|U|, 0.01 m/s) and ρd to each horizontal face and applies drag opposing its
+velocity. The host floors scalar forcing at the registered minimum of
+0.01 m/s and reports the local count as `SUEWS_WIND_FLOOR`. Exactly
+stationary air receives no momentum. A step that would reverse
+a face velocity through drag is rejected. No second surface-layer stress
+or scalar flux is applied.
+
+For `erf.radiation_model=None`, specify one pair of interval means per
+exchange in `erf.suews.sw_down` and `erf.suews.lw_down`. For RRTMGP omit these
+arrays, set `erf.rad_freq_in_steps=1`, `erf.rad_nvar=64`,
+`erf.rad_t_sfc` in K and `erf.suews.initial_albedo`. The default RRTMGP
+pool was too small for the short test column. The coupling requires a
+multiplier of at least 32. ERF averages the live downwelling fields and
+owns atmospheric radiative heating. The next radiation call uses broadband
+albedo in all four bands and the effective temperature
+`[(LW↑ − (1 − ε) LW↓)/(ε σ)]^(1/4)`, with ERF's default ε = 0.98. This
+grey-body approximation distinguishes outgoing radiation from aerodynamic
+Ts. RRTMGP calculates its own spectral fluxes. No upward flux or net
+radiation is added directly to the atmosphere. With feedback disabled,
+skin temperature and albedo stay at their initial values.
+
+## Restart and checks
+
+ERF checkpoints hold the previous rain accumulation, held fluxes,
+radiative properties, partial radiation sums and measured heat and water
+increments. Each `suews_restart/i_j.json` stores one native column.
+The header binds the state to the step, clock, grid, geometry and feedback
+mode. Resume with the same YAML, time origin, radiation inputs and solver
+settings. The adapter checks the YAML digest and native state. Missing or
+incompatible column state is fatal.
+
+Set `erf.suews.diagnostics=true` for one `SUEWS_EXCHANGE` row per column per
+exchange. [check.py](check.py) defines the field order. Heat (J/m²) and water
+(kg/m²) measure the just-completed atmospheric updates. QH, QE, Evap and
+u★ belong to the newly returned fluxes. The script checks the midpoint and
+full interval against the previous exchange within 1e-5 J/m² and 1e-11
+kg/m². The surface energy and radiation tolerances are 1e-8 W/m². The
+atmospheric column balance checks vapour, cloud water and rain storage
+plus fallen rain less applied evaporation within 1e-7 kg/m². This excludes
+land storage, checked separately in the adapter's SuPy comparison.
+
+The test requires exact agreement between the no-LSM and feedback-off
+atmospheric fields. It also compares every resumed exchange, final
+conserved fields, face velocities, rain, valid base-state cells, twelve
+LSM fields and all native snapshots with the uninterrupted run.
+Reconstructed base-state ghost cells and job metadata are excluded.

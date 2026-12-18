@@ -260,7 +260,8 @@ ERF::WriteCheckpointFile () const
             // its blocks collectively; no-op for models without such state.
             // Create the subdir on rank 0 and barrier before the collective open
             // so no rank races ahead of the directory existing.
-            std::string LsmRestartDir(checkpointname + "/noahmp_restart");
+            std::string LsmRestartDir(checkpointname +
+                (solverChoice.lsm_type == LandSurfaceType::SUEWS ? "/suews_restart" : "/noahmp_restart"));
             if (ParallelDescriptor::IOProcessor()) {
                 amrex::UtilCreateDirectory(LsmRestartDir, 0755);
             }
@@ -786,6 +787,10 @@ ERF::ReadCheckpointFile ()
                 check_mesh_type(lev);
             }
 #endif
+        } else if (solverChoice.lsm_type == LandSurfaceType::SUEWS) {
+            // Constant-dz restarts skip init_zphys. Kessler needs the spacing
+            // for its sedimentation CFL on the first resumed atmospheric step.
+            micro->Set_dzmin(lev, geom[lev].CellSize(2));
         }
 
         // Read in the moisture model restart variables
@@ -1051,7 +1056,11 @@ ERF::ReadCheckpointFile ()
         // pulls it into the physics state on the first Advance (issue #3255).
         // Legacy checkpoints without this directory fall back to cold-init.
         std::string LsmRestartDir(restart_chkfile + "/noahmp_restart");
-        if (amrex::FileExists(LsmRestartDir + "/Level_0.nc")) {
+        if (solverChoice.lsm_type == LandSurfaceType::SUEWS) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(lsm.Get_LSM_Step(0) == istep[0],
+                "Inconsistent SUEWS and ERF checkpoint clocks");
+            lsm.Read_Lsm_Restart(0, restart_chkfile + "/suews_restart");
+        } else if (amrex::FileExists(LsmRestartDir + "/Level_0.nc")) {
             for (int lev = 0; lev <= finest_level; ++lev) {
                 lsm.Read_Lsm_Restart(lev, LsmRestartDir);
             }

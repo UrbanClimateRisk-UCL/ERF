@@ -1930,12 +1930,23 @@ List of Parameters
 | **erf.land_surface_model**     | Enables land surface       | "None",            | "None"      |
 |                                | energy and moisture        | "NOAHMP",          |             |
 |                                | fluxes                     | "MM5", "OceanSurf",|             |
-|                                |                            | "SLM"              |             |
+|                                |                            | "SLM", "SUEWS"     |             |
 +--------------------------------+----------------------------+--------------------+-------------+
 
 .. note::
 
    Noah-MP requires ``USE_NOAHMP=TRUE`` at build time. See :ref:`CouplingToNoahMP` for details.
+
+   The experimental SUEWS option in this research repository requires
+   ``SUEWS_ROOT`` pointing to an installed ERF adapter. It covers the whole
+   cell and requires an unforced bottom SlipWall. Set ``erf.suews.yaml``,
+   ``erf.suews.grid_id``, ``erf.suews.height`` (metres above ground) and
+   ``erf.suews.feedback``. Use Kessler with ``erf.kessler_closed_rain_top=true``,
+   or Kessler_NoRain with interval depths (mm) in ``erf.suews.rain_mm``.
+   Supply either RRTMGP radiation
+   or interval means in ``erf.suews.sw_down`` and ``erf.suews.lw_down``
+   (W m\ :sup:`−2`). See ``Exec/RegTests/SUEWS/README.md`` for the full
+   restrictions, build, timing, diagnostics and verification.
 
 Coupling Type (Data Exchange)
 ==============================
