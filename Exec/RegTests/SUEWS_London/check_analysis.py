@@ -32,6 +32,7 @@ class LondonAnalysis(unittest.TestCase):
                 for n in range(1, 13):
                     row = {k: np.full_like(ground, n) for k in (*AVERAGE, *TOTAL, *POINT)}
                     row["suews_qh_applied"] -= 1
+                    row["t_sfc"] += 288
                     collect("surface", n, row)
                     if n % 6 == 0:
                         air = {k: agl + i + n for k in PROFILE}
@@ -49,6 +50,9 @@ class LondonAnalysis(unittest.TestCase):
                 eq(f["suews_water_added"][:, 0, 0], [21., 57.])
                 eq(f["suews_rain_mm"][:, 0, 0], [21., 57.])
                 eq(f["suews_tair_c"][:, 0, 0], [6., 12.])
+                eq(f["suews_tsurf_c"][:, 0, 0], [6., 12.])
+                eq(f["t_sfc"][:, 0, 0], [294., 300.])
+                self.assertEqual(f["t_sfc"].units, "K")
                 for k in ("temp", "qc", "qp", "z_velocity"):
                     eq(f[k][1, :, 12, 17], np.array(HEIGHTS) + 17 + 12)
 

@@ -133,6 +133,11 @@ def verify(work, run, variant, feedback, minutes, plot_minutes, cache=None):
         equal("heat_profile_W_m2", s["suews_qf"], target, 1.e-8)
         equal("net_radiation_W_m2", s["suews_qn"],
               s["sw_flux_dn"] + s["lw_flux_dn"] - s["suews_sw_up"] - s["suews_lw_up"], 1.e-8)
+        # Check the ERF radiative temperature with the coincident five-minute
+        # fluxes. The SUEWS aerodynamic temperature follows a separate balance.
+        require(np.all(s["t_sfc"] > 0), f"Invalid skin temperature at step {step}")
+        equal("longwave_W_m2", s["suews_lw_up"],
+              0.98*5.670374419e-8*s["t_sfc"]**4 + 0.02*s["lw_flux_dn"], 1.e-8)
         equal("energy_W_m2", s["suews_qh"]+s["suews_qe"]+s["suews_qs"],
               s["suews_qn"]+s["suews_qf"], 1.e-8)
         accum = s["precip_rain_accum"]

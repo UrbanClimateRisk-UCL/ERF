@@ -28,7 +28,8 @@ POINT = {
     "suews_pressure_hpa": ("Air pressure at the SUEWS sampling height", "hPa"),
     "suews_wind_ms": ("Wind speed supplied to SUEWS", "m s-1"),
     "suews_rh_pct": ("Relative humidity with respect to liquid water", "%"),
-    "suews_tsurf_c": ("SUEWS surface temperature", "degree_Celsius"),
+    "suews_tsurf_c": ("SUEWS aerodynamic surface temperature", "degree_Celsius"),
+    "t_sfc": ("Radiative skin temperature from SUEWS longwave fluxes at emissivity 0.98", "K"),
     "suews_ustar": ("SUEWS friction velocity", "m s-1"),
     "albedo": ("SUEWS bulk albedo", "1"),
 }

@@ -95,7 +95,19 @@ half hour. It averages heat fluxes and radiation, sums water depths and the heat
 and water actually added to ERF, and samples atmospheric state at the end
 of the interval. The applied heat and water follow the land exchange by
 one five-minute interval. Even half-hour means can differ between
-`suews_qh` and `suews_qh_applied`. Profiles include temperature, all
+`suews_qh` and `suews_qh_applied`.
+
+Three temperatures describe different quantities. The air sample
+`suews_tair_c` is at 80 m above ground. SUEWS diagnoses `suews_tsurf_c`
+from sensible heat and aerodynamic resistance in this configuration.
+Both are in degrees Celsius. The radiative skin temperature `t_sfc` is
+in kelvin. At each exchange the adapter solves
+`LWup = 0.98 σ t_sfc⁴ + 0.02 LWdown` using the ERF surface emissivity.
+Use all three fields at the interval end. The native five-minute files
+contain coincident longwave fluxes. The half-hour file averages those
+fluxes, so they cannot recover the end-of-interval skin temperature.
+
+Profiles include temperature, all
 three wind components, vapour, cloud water and rain. They are
 linearly interpolated in physical height to 100, 300, 500, 1000 and 2000 m
 above local ground. Subtract `z_surf` from `z_phys` when working with the
