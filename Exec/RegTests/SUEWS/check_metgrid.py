@@ -19,7 +19,8 @@ HEIGHT = 6.0 + 0.3*X + 3*np.cos(0.7*Y)
 MAP = 0.998 + 1.e-5*X + 2.e-5*Y
 PSFC = 101700 * np.exp(-HEIGHT/8500)
 SURFACE = ("suews_grid_id suews_exchange_time suews_tair_c suews_wind_ms suews_pressure_hpa "
-           "sw_flux_dn lw_flux_dn suews_qh suews_evap_mm suews_heat_added suews_water_added mapfac landmask").split()
+           "sw_flux_dn lw_flux_dn suews_qh suews_evap_mm suews_heat_added suews_water_added "
+           "suews_rain_mm suews_cumulative precip_rain_accum mapfac landmask").split()
 ATMOS = "density temp pressure x_velocity y_velocity z_velocity qv".split()
 
 
@@ -45,8 +46,10 @@ def weather(path, hour):
                      "west_east_stag" if stagger == "x" else "west_east"]
             ds.createVariable(name, "f4", dims)[0] = values
 
-        for key, a in dict(GHT=z, PRES=101700*np.exp(-z/8500), TT=290-0.005*z,
-                           RH=67+0.01*z).items():
+        # Deliberately supersaturate a layer aloft to exercise sedimentation
+        # and the rain counter across the mid-exchange checkpoint.
+        rh = np.where((z >= 400) & (z <= 800), 130., 67+0.01*z)
+        for key, a in dict(GHT=z, PRES=101700*np.exp(-z/8500), TT=290-0.005*z, RH=rh).items():
             field(key, a, volume=True)
         field("UU", 4+hour/6+0.002*z[:, :, :1], True, "x")
         field("VV", 3+0.001*z[:, :1, :], True, "y")
@@ -192,6 +195,11 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
                                    rtol=0, atol=1.e-5)
         np.testing.assert_allclose(s["suews_water_added"], prev["suews_evap_mm"] if prev else 0,
                                    rtol=0, atol=1.e-12)
+        accum = s["precip_rain_accum"]
+        np.testing.assert_allclose(s["suews_cumulative"], accum, rtol=0, atol=1.e-10)
+        rain = accum - (prev["precip_rain_accum"] if prev else 0.)
+        check(np.max(rain) > 1.e-4 and np.min(rain) >= 0, "expected measurable rain")
+        np.testing.assert_allclose(s["suews_rain_mm"], rain, rtol=0, atol=1.e-10)
         weight = (40-z[0]) / (z[1]-z[0])
 
         def sample(key):
@@ -227,7 +235,7 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
     with Dataset(root / "start.nc", "r+") as ds:
         ds.renameVariable("RH", "no_RH")
     simulate(exe, root, "absent_rh", error="requires RH")
-    print("Metgrid pressure, terrain, sampling, feedback and 2-to-1 restart verified")
+    print("Metgrid pressure, terrain, sampling, feedback and rainy 2-to-1 restart verified")
 
 
 if __name__ == "__main__":
