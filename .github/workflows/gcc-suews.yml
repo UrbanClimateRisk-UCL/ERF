@@ -59,6 +59,19 @@ jobs:
           make -C "$ADAPTER" boundaries SUEWS_ROOT="$RUNNER_TEMP/SUEWS" \
               PREFIX="$RUNNER_TEMP/prefix" JOBS=4
 
+      - name: Check unsupported GNU Make configurations before compilation
+        run: |
+          # Isolate the ERF checks from AMReX probes for installed GPU tools.
+          for setting in PRECISION=FLOAT USE_CUDA=TRUE USE_HIP=TRUE USE_SYCL=TRUE; do
+            if make -n -f Source/LandSurfaceModel/Make.package USE_SUEWS=TRUE \
+                SUEWS_ROOT="$RUNNER_TEMP/prefix" PRECISION=DOUBLE "$setting" \
+                > "$RUNNER_TEMP/config.log" 2>&1; then
+              echo "Unexpected success for $setting"
+              exit 1
+            fi
+            grep -F 'SUEWS requires a double precision CPU build' "$RUNNER_TEMP/config.log"
+          done
+
       - name: Build ERF with parallel NetCDF and SUEWS
         run: |
           export NETCDF_DIR="$CONDA_PREFIX"

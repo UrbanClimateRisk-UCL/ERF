@@ -5,6 +5,15 @@ ifeq ($(USE_SUEWS),TRUE)
   ifeq ($(strip $(SUEWS_ROOT)),)
     $(error Set SUEWS_ROOT to the installed SUEWS adapter prefix)
   endif
+  ifneq ($(PRECISION),DOUBLE)
+    $(error SUEWS requires a double precision CPU build)
+  endif
+  ifneq ($(filter TRUE,$(USE_GPU) $(USE_CUDA) $(USE_HIP) $(USE_SYCL)),)
+    $(error SUEWS requires a double precision CPU build)
+  endif
+  ifneq ($(words $(wildcard $(SUEWS_ROOT)/include/erf_suews.h $(SUEWS_ROOT)/lib/liberf_suews.so)),2)
+    $(error SUEWS_ROOT must contain include/erf_suews.h and lib/liberf_suews.so)
+  endif
   USERSuffix := $(USERSuffix).SUEWS
   ERF_SUEWS_DIR = $(ERF_LSM_DIR)/SUEWS
   include $(ERF_SUEWS_DIR)/Make.package
