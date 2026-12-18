@@ -60,8 +60,8 @@ def compare(fa: str, fb: str, rtol: float, undefined: float) -> tuple[list[str],
             # urban cells is judged against its urban values, not against 9999.
             und_a = (np.abs(xa) >= undefined) | np.isin(xa, SENTINELS)
             und_b = (np.abs(xb) >= undefined) | np.isin(xb, SENTINELS)
-            if np.any(und_a != und_b):
-                fails.append(f"{fa}: {name} undefined-sentinel pattern differs")
+            if np.any(und_a != und_b) or np.any(xa[und_a] != xb[und_a]):
+                fails.append(f"{fa}: {name} undefined-sentinel pattern or value differs")
                 continue
             # A cell finite in one run and NaN/Inf in the other is a failure,
             # not a cell to leave out of the comparison.

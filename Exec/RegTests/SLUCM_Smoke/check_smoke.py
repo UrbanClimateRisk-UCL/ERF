@@ -524,6 +524,9 @@ def check_nbs(work: str, su_by_step: dict, last_u: str, mask, failures: list[str
                         f"expected {EXPECTED_STEPS}")
         return
     for step, path in sn:
+        absent = [v for v in NBS_DIAGS if v not in variables(path)]
+        if absent:
+            failures.append(f"urban_nbs step {step}: land output lacks {', '.join(absent)}")
         for name, arr in read(path, FINITE_FIELDS + URBAN_DIAGS + NBS_DIAGS).items():
             if not np.all(np.isfinite(arr)):
                 bad = int((~np.isfinite(arr)).sum())
