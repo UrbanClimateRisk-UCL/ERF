@@ -162,7 +162,7 @@ struct SuewsSurface::Batch {
     Gpu::Buffer<Reply> reply;
     Gpu::Buffer<Trace> trace;
 
-    // The adapter keeps a single stack-sized worker for the Fortran calls.
+    // The adapter owns the host workers and their Fortran stack sizes.
     // New headers allow one dispatch per rank. Existing ABI 1 installations
     // still use the scalar call, with the same order and per-column state.
     void advance ()
@@ -454,6 +454,17 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
     dz = geom.CellSize(2);
     ParmParse pp("erf.suews");
     pp.get("height", height);
+    int workers = 1;
+    pp.query("workers", workers);
+    require(workers > 0, "erf.suews.workers must be positive");
+#ifdef ERF_SUEWS_HAS_WORKERS
+    char worker_error[512]{};
+    if (erf_suews_set_workers(workers, worker_error, sizeof worker_error) != 0) {
+        Abort(std::string("SUEWS workers: ") + worker_error);
+    }
+#else
+    require(workers == 1, "this SUEWS adapter supports only one worker per MPI rank");
+#endif
     if (metgrid) {
         require(height > 0 && std::isfinite(height), "invalid measurement height above ground");
     } else {
@@ -570,7 +581,8 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
     if (diagnostics) { batch->trace.resize(columns.size()); }
     Print() << "SUEWS grid " << (grid_file.empty() ? std::to_string(grid_id) : grid_file)
             << ", z = " << height
-            << " m, steps per interval = " << stride << ", feedback = " << feedback << "\n";
+            << " m, steps per interval = " << stride << ", feedback = " << feedback
+            << ", workers per rank = " << workers << "\n";
 }
 
 void SuewsSurface::Lsm_Validate_LandMask (const iMultiFab* mask) const

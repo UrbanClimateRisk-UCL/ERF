@@ -1,5 +1,5 @@
 // Compare scalar and batch dispatch with two sets of independent handles.
-// Both use the same SUEWS worker and the same sequence of wet and dry steps.
+// Both use the same worker pool and sequence of wet and dry steps.
 #include <erf_suews.h>
 #include <algorithm>
 #include <chrono>
@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
@@ -72,7 +73,13 @@ static void measure (const char* yaml, int n)
 
 int main (int argc, char** argv)
 try {
-    if (argc != 2) { throw std::runtime_error("provide one resolved YAML for grid 1, dt=300 s"); }
+    if (argc < 2 || argc > 3) { throw std::runtime_error("usage: dispatch grid1.yml [workers]"); }
+    const int workers = argc == 3 ? std::stoi(argv[2]) : 1;
+    char err[512]{};
+    if (erf_suews_set_workers(workers, err, sizeof err)) {
+        throw std::runtime_error(err);
+    }
+    std::fprintf(stderr, "SUEWS workers: %d\n", workers);
     std::puts("columns,scalar_us,batch_us,median_paired_speedup,values_compared");
     for (int n : {1, 16, 64, 256, 864}) { measure(argv[1], n); }
     return 0;

@@ -57,7 +57,7 @@ jobs:
       - name: Build the external library and exercise its C interface
         run: |
           make -C "$ADAPTER" boundaries SUEWS_ROOT="$RUNNER_TEMP/SUEWS" \
-              PREFIX="$RUNNER_TEMP/prefix" JOBS=4
+              PREFIX="$RUNNER_TEMP/prefix" JOBS=4 WORKERS=2
 
       - name: Check unsupported configurations in both build systems
         run: |
@@ -103,6 +103,6 @@ jobs:
       - name: Check feedback, restart, rank changes and both output formats
         run: |
           for target in check ranks check-output check-map check-metgrid; do
-            make -C "$CASE_DIR" "$target" BUILD="$RUNNER_TEMP/build" \
+            make -C "$CASE_DIR" "$target" BUILD="$RUNNER_TEMP/build" WORKERS=2 \
                 KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUNNER_TEMP/$target"
           done

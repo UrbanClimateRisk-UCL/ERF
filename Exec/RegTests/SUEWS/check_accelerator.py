@@ -248,7 +248,8 @@ def metgrid_plots(dest, live, resumed=False, feedback_on=None):
     return plots
 
 
-def verify(cpu, gpu, kcl, output, rrtmgp):
+def verify(cpu, gpu, kcl, output, rrtmgp, workers=1):
+    check(workers > 0, "workers must be positive")
     check(not cpu.samefile(gpu), "supply distinct CPU and CUDA executables")
     output.mkdir(parents=True, exist_ok=False)
     for name, exe in (("cpu", cpu), ("gpu", gpu)):
@@ -260,7 +261,11 @@ def verify(cpu, gpu, kcl, output, rrtmgp):
         live = terrain and rrtmgp is not None
         prepare(root, kcl, terrain, rrtmgp)
         host = run(cpu, root, "cpu")
-        device = run(gpu, root, "gpu")
+        option = f"erf.suews.workers={workers}"
+        device = run(gpu, root, "gpu", option)
+        if workers > 1:
+            check(f"workers per rank = {workers}" in (device / "run.log").read_text(),
+                  "missing SUEWS worker setting")
         cpu_on = metgrid_plots(host, live) if terrain else mapped_plots(host)
         gpu_on = metgrid_plots(device, live) if terrain else mapped_plots(device)
         compare(host, device, cpu_on, gpu_on, terrain, live)
@@ -275,7 +280,7 @@ def verify(cpu, gpu, kcl, output, rrtmgp):
         if terrain:
             off = "erf.suews.feedback=false"
             host_off = run(cpu, root, "cpu", off, suffix="_off")
-            device_off = run(gpu, root, "gpu", off, suffix="_off")
+            device_off = run(gpu, root, "gpu", off, option, suffix="_off")
             compare(host_off, device_off, metgrid_plots(host_off, live, feedback_on=cpu_on),
                     metgrid_plots(device_off, live, feedback_on=gpu_on), terrain, live, feedback=False)
 
@@ -284,5 +289,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("cpu", "gpu", "yaml", "output", "rrtmgp"):
         parser.add_argument("--" + option, type=Path, required=option != "rrtmgp")
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    verify(args.cpu.resolve(), args.gpu.resolve(), args.yaml, args.output.resolve(), args.rrtmgp)
+    verify(args.cpu.resolve(), args.gpu.resolve(), args.yaml, args.output.resolve(), args.rrtmgp, args.workers)

@@ -489,6 +489,15 @@ separate run directory so both sets of NetCDF files remain available.
 
 The example requests an initial 256 MiB device memory pool. AMReX can
 grow the pool as needed. The single rank uses no GPU-aware MPI transfers.
+
+The library defaults to one CPU worker per MPI rank. If the scheduler
+allocates several CPU cores to a rank, allow it to use those cores and
+append, for example, ``erf.suews.workers=4`` to ``ERF_ARGS`` for four
+workers. Each worker advances independent land columns. The adapter
+commits the results in column order. Worker count can change on restart.
+Older scalar libraries accept only one worker. To check the threaded
+path, repeat ``check-accelerator`` with ``WORKERS=4`` and a fresh output
+directory.
 The output variables, units and exchange clock are identical on the two
 backends. Compare the same grid, duration and output frequency. Include
 start-up and file writes when measuring turnaround. A single GPU can

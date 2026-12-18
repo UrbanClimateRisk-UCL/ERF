@@ -119,6 +119,14 @@ site identities and metadata, and exact continuation of the CUDA run.
 Use fresh output directories. Pass `RRTMGP=ON` to both builds and the
 check to test interactive radiation with the additional dependencies above.
 
+The adapter uses one CPU worker per MPI rank by default. With a matching
+worker-enabled library, set `erf.suews.workers` to parallelise the column
+updates within a rank. Reserve that many CPUs per rank and check the MPI
+binding. The adapter rejects requests above the available CPU count.
+Pass `WORKERS=2` to `check-map` or `check-accelerator` to compare with
+the default and restart with a single worker. Use a fresh `OUTPUT` for
+each test. An installation with only the scalar ABI accepts one worker.
+
 Use `tiny_profiler.print_threshold=0` to see the full timing breakdown.
 `SuewsSurface::exchange` includes `gather`, `forcingToHost`, `prepare`,
 `library`, `validate`, `fluxesToDevice` and `publish`.

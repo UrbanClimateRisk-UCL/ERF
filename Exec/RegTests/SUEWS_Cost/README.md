@@ -29,16 +29,20 @@ measurements from a single installation. No wall-time threshold is imposed.
 
 ## Compare host dispatch
 
-With the batch extension installed, run the following from the ERF root.
+With the batch and worker extensions installed, run the following from
+the ERF root on a host with at least four available CPU cores.
 
 ```sh
 make -C "$case_dir" SUEWS_ROOT="$prefix" dispatch
 "$case_dir/dispatch" "$site"
+"$case_dir/dispatch" "$site" 4
 ```
 
 The two paths have independent handles and alternate which one runs first.
 Each advances 36 steps including a rain pulse. The test compares all 14
 outputs bit for bit after each step. It reports the two median times in
 microseconds and the median of the 31 paired scalar-to-batch ratios after
-five warm-ups. The host worker still runs one column at a time. This
-measures library dispatch without any device work.
+five warm-ups. The optional second argument sets the number of host
+workers. It defaults to one. The scalar calls advance one column at a
+time. The batch can advance independent columns concurrently. These
+timings exclude device work, ERF dynamics and output.

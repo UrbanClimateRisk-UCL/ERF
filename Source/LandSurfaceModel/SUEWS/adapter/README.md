@@ -124,8 +124,8 @@ alive for the call. Arbitrary invalid addresses cannot be checked. Destroy
 accepts null or a previously destroyed handle. Treat handles as opaque and
 process-local. Keep the library loaded for the process lifetime.
 
-Each process uses one dedicated worker with the bridge's 8 MiB stack size.
-Calls are serialised. Order calls on each handle and destroy it once callers
+The default is one worker per process. Each worker has the bridge's
+8 MiB stack size. Order calls on each handle and destroy it once callers
 have finished. The first step uses the bridge's cold start. Subsequent steps
 pass the evolved native state and elapsed timer directly to the kernel.
 Kernel warnings, missing required outputs and bridge errors fail the step.
@@ -136,8 +136,16 @@ The optional ABI 1 extension `erf_suews_step_batch` takes parallel arrays
 of handles, forcing records and output records. Use the matching header
 and library from one installation. A consumer built with an older header
 uses `erf_suews_step` once per column. With `ERF_SUEWS_HAS_BATCH` the
-consumer dispatches the list once per rank and exchange. The same worker
-processes distinct handles in order and the native state stays on the host.
+consumer dispatches the list once per rank and exchange. The native
+state stays on the host.
+
+With `ERF_SUEWS_HAS_WORKERS`, call `erf_suews_set_workers` before the
+first column is created. Each rank can use up to the number of CPUs
+available to its process. A second call must request the same count.
+ERF reads the count from `erf.suews.workers`. With multiple workers
+the adapter calculates candidate updates for independent columns in
+bounded groups and commits them in input order. The count is a runtime
+choice and can change when restarting from a checkpoint.
 
 Pass a separate writable `size_t` for the error index. An empty batch
 succeeds and may use null arrays. A missing, stale or duplicate handle is

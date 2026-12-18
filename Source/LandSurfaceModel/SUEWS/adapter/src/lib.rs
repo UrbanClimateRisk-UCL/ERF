@@ -4,6 +4,7 @@ mod column;
 mod restart;
 
 use column::{Column, Flux, Forcing};
+use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -11,7 +12,7 @@ use std::mem::{size_of, MaybeUninit};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 type Result<T> = std::result::Result<T, String>;
 type Handle = *mut c_void;
@@ -26,18 +27,25 @@ struct Registry {
 
 static COLUMNS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
-// Keep the Fortran stack off potentially small host threads. One worker per
-// process also avoids silently starting a machine-wide pool on every MPI rank.
-static WORKER: LazyLock<Result<ThreadPool>> = LazyLock::new(|| {
-    ThreadPoolBuilder::new()
-        .num_threads(1)
-        .stack_size(suews_bridge::FORTRAN_WORKER_STACK_SIZE)
-        .build()
-        .map_err(|e| e.to_string())
-});
+// MPI ranks have separate pools. Use one worker unless the host explicitly
+// reserves more cores for the land scheme before creating any handles.
+static WORKER: OnceLock<Result<ThreadPool>> = OnceLock::new();
+
+fn pool(workers: usize) -> Result<&'static ThreadPool> {
+    WORKER
+        .get_or_init(|| {
+            ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .stack_size(suews_bridge::FORTRAN_WORKER_STACK_SIZE)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 fn worker<T: Send>(f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
-    WORKER.as_ref().map_err(Clone::clone)?.install(f)
+    pool(1)?.install(f)
 }
 
 fn with_column<T: Send>(ctx: Handle, f: impl FnOnce(&mut Column) -> Result<T> + Send) -> Result<T> {
@@ -48,10 +56,11 @@ fn with_column<T: Send>(ctx: Handle, f: impl FnOnce(&mut Column) -> Result<T> + 
         .get(&(ctx as usize))
         .cloned()
         .ok_or("unknown or destroyed SUEWS handle")?;
-    worker(move || {
-        let mut c = column.lock().map_err(|_| "column poisoned, recreate it")?;
-        f(&mut c)
-    })
+    // Wait for a busy handle on the calling thread. Pool threads
+    // must never wait on a handle held by a pending batch.
+    let mut guard = column.lock().map_err(|_| "column poisoned, recreate it")?;
+    let c = &mut *guard;
+    worker(move || f(c))
 }
 
 unsafe fn path(p: *const c_char) -> Result<PathBuf> {
@@ -88,6 +97,31 @@ unsafe fn boundary<T>(err: *mut c_char, cap: usize, fail: T, f: impl FnOnce() ->
     match result {
         Ok(Ok(ok)) => ok,
         _ => fail,
+    }
+}
+
+// SAFETY: where provided, err must point to cap writable bytes.
+#[no_mangle]
+unsafe extern "C" fn erf_suews_set_workers(n: c_int, err: *mut c_char, cap: usize) -> c_int {
+    unsafe {
+        boundary(err, cap, 1, || {
+            if n <= 0 {
+                return Err("SUEWS worker count must be positive".into());
+            }
+            let workers = n as usize;
+            if workers > 1 {
+                let available = std::thread::available_parallelism().map_err(|e| e.to_string())?;
+                if workers > available.get() {
+                    return Err(format!(
+                        "requested {workers} workers but this rank has {available} CPUs available"
+                    ));
+                }
+            }
+            if pool(workers)?.current_num_threads() != workers {
+                return Err("configure SUEWS workers before the first call on this rank".into());
+            }
+            Ok(0)
+        })
     }
 }
 
@@ -172,9 +206,43 @@ unsafe extern "C" fn erf_suews_step(
     }
 }
 
-// Resolve every token before issuing one work item to the stack-sized
-// thread. A batch changes the dispatch granularity, never the physics or
-// the concurrency of the Fortran calls. The successful prefix is committed.
+// Prepare immutable updates in parallel and commit them in the original
+// order. Bound temporary states by the pool size, including when one rank
+// owns a large domain. Only the successful prefix changes on a step error.
+fn advance_batch(
+    columns: &mut [&mut Column],
+    rows: &[Forcing],
+    fluxes: &mut [MaybeUninit<Flux>],
+    index: &mut usize,
+) -> Result<c_int> {
+    let n = rayon::current_num_threads();
+    if n == 1 {
+        for (i, c) in columns.iter_mut().enumerate() {
+            *index = i;
+            fluxes[i].write(c.step(rows[i])?);
+        }
+    } else {
+        let width = 8 * n;
+        let mut updates = Vec::new();
+        for first in (0..columns.len()).step_by(width) {
+            let last = (first + width).min(columns.len());
+            columns[first..last]
+                .par_iter()
+                .zip(&rows[first..last])
+                .map(|(c, f)| c.propose(*f))
+                .collect_into_vec(&mut updates);
+            for (i, update) in (first..last).zip(updates.drain(..)) {
+                *index = i;
+                let (flux, next) = update?;
+                columns[i].evolution = Some(next);
+                fluxes[i].write(flux);
+            }
+        }
+    }
+    *index = columns.len();
+    Ok(0)
+}
+
 #[no_mangle]
 unsafe extern "C" fn erf_suews_step_batch(
     count: usize,
@@ -236,15 +304,14 @@ unsafe extern "C" fn erf_suews_step_batch(
             // Callers may pass uninitialised output storage.
             let fluxes = std::slice::from_raw_parts_mut(output.cast::<MaybeUninit<Flux>>(), count);
             *index = count;
-            worker(move || {
-                for (i, column) in columns.iter().enumerate() {
-                    *index = i;
-                    let mut c = column.lock().map_err(|_| "column poisoned, recreate it")?;
-                    fluxes[i].write(c.step(rows[i])?);
-                }
-                *index = count;
-                Ok(0)
-            })
+            // Never wait for a second lock while holding another. The
+            // caller must not submit overlapping batches of handles.
+            let mut guards = columns
+                .iter()
+                .map(|c| c.try_lock().map_err(|_| "column busy or poisoned"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut targets: Vec<&mut Column> = guards.iter_mut().map(|c| &mut **c).collect();
+            worker(move || advance_batch(&mut targets, rows, fluxes, index))
         })
     }
 }

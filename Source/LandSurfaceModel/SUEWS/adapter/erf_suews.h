@@ -18,6 +18,10 @@ typedef struct {
     double height_m, utc_offset_hours;
 } ErfSuewsMetadata;
 int erf_suews_abi_version(void);
+/* Optional. Set once per process before creating any handles. Default 1.
+ * Repeating the same setting is harmless. Order calls on each handle. */
+#define ERF_SUEWS_HAS_WORKERS 1
+int erf_suews_set_workers(int n, char *err, size_t cap);
 int erf_suews_metadata(void *ctx, ErfSuewsMetadata *out, char *err, size_t cap);
 void *erf_suews_create(const char *yaml_path, int grid_id, int dt_seconds, char *err, size_t cap);
 int erf_suews_step(void *ctx, const ErfSuewsForcing *in, ErfSuewsFlux *out, char *err, size_t cap);

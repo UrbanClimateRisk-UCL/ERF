@@ -96,6 +96,13 @@ runs on the GPU and the external SUEWS library runs on the host.
 AMReX device memory pool at 256 MiB. It can grow on demand. The single
 rank can run with MPI libraries that lack GPU support.
 
+To test concurrent SUEWS columns, reserve four CPU cores for this rank
+and append `erf.suews.workers=4` inside `ERF_ARGS`. For example, with
+Open MPI on a four-core allocation use `MPIEXEC="mpiexec --bind-to none"`
+if the launcher otherwise binds the rank to a single core. Check
+`workers per rank = 4` in the log. Compare elapsed times with the default
+of one worker using the same duration, grid layout and output schedule.
+
 This first run prescribes KCL downwelling radiation across the domain.
 It isolates land and dynamical differences under common radiation. The file
 suffix is the atmospheric step at 10 s per step. `run` writes `inputs`

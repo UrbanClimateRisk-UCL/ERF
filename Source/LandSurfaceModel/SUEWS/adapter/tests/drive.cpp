@@ -9,12 +9,16 @@
 
 int main(int argc, char **argv)
 {
-    // YAML, column count, save prefix, load prefix or "-", optional --batch.
-    const bool batch = argc == 6 && std::string(argv[5]) == "--batch";
+    // YAML, column count, save prefix, load prefix or "-", optional --batch [workers].
+    const bool batch = (argc == 6 || argc == 7) && std::string(argv[5]) == "--batch";
     if (argc != 5 && !batch) return 2;
     using Column = std::unique_ptr<void, decltype(&erf_suews_destroy)>;
     std::vector<Column> columns;
     char err[1024];
+    if (argc == 7 && erf_suews_set_workers(std::stoi(argv[6]), err, sizeof err)) {
+        std::cerr << err << '\n';
+        return 1;
+    }
     const auto file = [](const char *prefix, int i) {
         return std::string(prefix) + std::to_string(i) + ".json";
     };

@@ -4,6 +4,7 @@ BUILD ?= $(ERF)/build-suews
 OUTPUT ?= $(BUILD)/verification
 EXE ?= $(BUILD)/Exec/erf_exec
 JOBS ?= 8
+WORKERS ?= 1
 PYTHON ?= python3
 RRTMGP ?= OFF
 SUEWS ?= $(if $(strip $(SUEWS_ROOT)),ON,OFF)
@@ -31,7 +32,7 @@ check-output:
 
 .PHONY: check-map
 check-map:
-	$(PYTHON) check_map.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
+	$(PYTHON) check_map.py "$(EXE)" "$(KCL)" "$(OUTPUT)" --workers "$(WORKERS)"
 
 .PHONY: check-metgrid
 check-metgrid:
@@ -40,7 +41,7 @@ check-metgrid:
 
 .PHONY: check-accelerator
 check-accelerator:
-	$(PYTHON) check_accelerator.py --cpu "$(EXE)" --gpu "$(GPU_EXE)" --yaml "$(KCL)" \
+	$(PYTHON) check_accelerator.py --cpu "$(EXE)" --gpu "$(GPU_EXE)" --yaml "$(KCL)" --workers "$(WORKERS)" \
 	  --output "$(OUTPUT)" $(if $(filter ON,$(RRTMGP)),--rrtmgp "$(ERF)/Submodules/RRTMGP")
 
 .PHONY: ranks

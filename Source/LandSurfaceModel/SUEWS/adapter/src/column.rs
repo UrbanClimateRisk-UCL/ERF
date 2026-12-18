@@ -231,6 +231,12 @@ impl Column {
     }
 
     pub fn step(&mut self, f: Forcing) -> Result<Flux> {
+        let (flux, next) = self.propose(f)?;
+        self.evolution = Some(next);
+        Ok(flux)
+    }
+
+    pub fn propose(&self, f: Forcing) -> Result<(Flux, Evolution)> {
         let last = [f.year, f.doy, f.hour, f.minute];
         let end = minutes(last)?;
         let block = f.block(last)?;
@@ -276,7 +282,6 @@ impl Column {
             ));
         }
         let flux = Flux::decode(&output)?;
-        self.evolution = Some(Evolution { last, state, timer });
-        Ok(flux)
+        Ok((flux, Evolution { last, state, timer }))
     }
 }
