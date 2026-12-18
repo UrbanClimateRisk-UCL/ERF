@@ -2,6 +2,7 @@
  * \file ERF_InitFromMetgrid.cpp
  */
 #include <ERF_Constants.H>
+#include <ERF_TerrainMetrics.H>
 #include <ERF_MetgridUtils.H>
 #include <ERF_WriteERFBdy.H>
 #include <ERF_ReadFromERFBdy.H>
@@ -300,7 +301,7 @@ ERF::init_from_metgrid (int lev)
 
     for (int itime(0); itime < ntimes; itime++) {
         Print() << " init_from_metgrid: reading nc_init_file[" << lev << "][" << itime << "]\t" << nc_init_file[lev][itime] << std::endl;
-        read_from_metgrid(lev, itime,
+        read_from_metgrid(lev, itime, use_moisture,
                           boxes_at_level[lev][0], nc_init_file[lev][itime],
                           NC_dateTime[itime],  NC_epochTime[itime],
                           flag_psfc,    flag_msf,
@@ -600,7 +601,7 @@ ERF::init_from_metgrid (int lev)
                 init_base_state_from_metgrid(use_moisture, metgrid_debug_psfc,
                                              l_rdOcp, valid_bx, flag_psfc, cons_fab,
                                              r_hse_fab, p_hse_fab, pi_hse_fab, th_hse_fab,
-                                             qv_hse_fab, z_phys_nd_fab, z_phys_cc_fab, NC_psfc_fab);
+                                             qv_hse_fab, z_phys_nd_fab, z_phys_cc_fab, NC_psfc_fab, NC_hgt_fab);
             } // mf
 
         } // itime==0
@@ -1251,7 +1252,8 @@ init_base_state_from_metgrid (const bool use_moisture,
                               FArrayBox& qv_hse_fab,
                               FArrayBox& z_phys_nd_fab,
                               FArrayBox& z_phys_cc_fab,
-                              const FArrayBox& NC_psfc_fab)
+                              const FArrayBox& NC_psfc_fab,
+                              const FArrayBox& NC_hgt_fab)
 {
     // NOTE: FOEXTRAP is utilized on the validbox but
     //       the FillBoundary call will populate the
@@ -1433,6 +1435,8 @@ init_base_state_from_metgrid (const bool use_moisture,
         Box valid_bx2d = valid_bx;
         valid_bx2d.setRange(2,0);
         auto const orig_psfc = NC_psfc_fab.const_array();
+        auto const orig_hgt  = NC_hgt_fab.const_array();
+        auto const z_nd      = z_phys_nd_fab.const_array();
         auto       new_data  = state_fab.array();
         auto const new_z     = z_phys_cc_fab.const_array();
 
@@ -1448,16 +1452,18 @@ init_base_state_from_metgrid (const bool use_moisture,
             Real th_lo, th_hi;
             Real t_hi;
 
-            // Calculate or use pressure at the surface.
+            // PSFC belongs at the source HGT_M. The fitted surface can
+            // differ slightly after averaging from cells to terrain nodes.
+            Real z_ref = Compute_Z_AtWFace(i,j,0,z_nd);
             if (metgrid_debug_psfc) {
                 psurf = amrex::Math::powi<5>(10);
             } else if (flag_psfc == 1) {
                 psurf = orig_psfc(i,j,0);
+                z_ref = orig_hgt(i,j,0);
             } else {
-                z_lo     = new_z(i,j,0);
                 Real t_0 = Real(290.0); // WRF's model_config_rec%base_temp
                 Real a   = Real(50.0);  // WRF's model_config_rec%base_lapse
-                psurf = p_0*std::exp(-t_0/a + std::sqrt(std::pow(t_0/a, two)-two*grav*z_lo/(a*R_d)));
+                psurf = p_0*std::exp(-t_0/a + std::sqrt(std::pow(t_0/a, two)-two*grav*z_ref/(a*R_d)));
             }
             AMREX_ALWAYS_ASSERT(psurf > zero);
             AMREX_ALWAYS_ASSERT(new_data(i,j,0,RhoTheta_comp) > zero);
@@ -1468,9 +1474,8 @@ init_base_state_from_metgrid (const bool use_moisture,
                 qv_lo = (use_moisture) ? new_data(i,j,0,RhoQ_comp) : zero;
                 rd_lo = zero; // initial guess
                 th_lo = new_data(i,j,0,RhoTheta_comp);
-                // NOTE: The first iteration is from z=0 to z_cc(i,j,0) since the
-                //       reference pressure (psurf) is at the ground.
-                Real myhalf_dz = z_lo;
+                // Integrate from the reference elevation, not sea level.
+                const Real myhalf_dz = z_lo - z_ref;
                 Real qvf       = one+(R_v/R_d)*qv_lo;
                 Real thetam    = th_lo*qvf;
                 for (int it(0); it<maxiter; it++) {

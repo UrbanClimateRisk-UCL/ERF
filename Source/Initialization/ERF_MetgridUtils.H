@@ -10,6 +10,7 @@
 void
 read_from_metgrid (int lev,
                    int itime,
+                   bool use_moisture,
                    const amrex::Box& domain,
                    const std::string& fname,
                    std::string& NC_dateTime,
@@ -110,7 +111,8 @@ init_base_state_from_metgrid (const bool use_moisture,
                               amrex::FArrayBox& qv_hse_fab,
                               amrex::FArrayBox& z_phys_nd_fab,
                               amrex::FArrayBox& z_phys_cc_fab,
-                              const amrex::FArrayBox& NC_psfc_fab);
+                              const amrex::FArrayBox& NC_psfc_fab,
+                              const amrex::FArrayBox& NC_hgt_fab);
 
 AMREX_FORCE_INLINE
 AMREX_GPU_DEVICE
