@@ -14,6 +14,7 @@ import argparse
 import datetime as dt
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 from netCDF4 import Dataset
@@ -106,6 +107,26 @@ def run(exe, root, backend, *options, suffix=""):
     expected = ["CUDA initialized with 1 device."] if backend == "gpu" else []
     check(devices == expected, f"unexpected {backend} device initialisation {devices} in {log}")
     return dest
+
+
+def check_stress_abort(exe, root, backend):
+    """Excessive stress must stop the very next step, with a host diagnostic."""
+    invalid = root / (backend + "_bad_stress")
+    shutil.copytree(root / backend / "chk00225", invalid)
+    # SUEWS persists skin temperature in field 0 and friction velocity in
+    # field 9. Give the latter the identical grid but the former's values.
+    # The unmodified restart above demonstrates that this checkpoint works.
+    level = invalid / "Level_0"
+    temperature = level / "LsmData0_H"
+    stress = level / "LsmData9_H"
+    check(temperature.is_file() and stress.is_file(), "missing held land fields")
+    shutil.copyfile(temperature, stress)
+    dest = met.simulate(exe, root, backend + "_unstable", f"erf.restart=../{invalid.name}",
+                        error="SUEWS: unstable surface stress, reduce fixed_dt at ")
+    log = (dest / "run.log").read_text()
+    check("Restored SUEWS columns after 225 atmospheric steps" in log and
+          "Coarse STEP 226 ends" not in log, "expected failure on first post-restart step")
+    print(f"{root.name}/{backend} reported unstable stress at step 226", flush=True)
 
 
 def compare_metadata(reference, actual, step, stream):
@@ -277,6 +298,9 @@ def verify(cpu, gpu, kcl, output, rrtmgp, workers=1):
               f"missing mid-window restart in {resumed}")
         restored = metgrid_plots(resumed, live, resumed=True) if terrain else mapped_plots(resumed, True)
         compare(device, resumed, gpu_on, restored, terrain, live, exact=True)
+        if not terrain:
+            check_stress_abort(cpu, root, "cpu")
+            check_stress_abort(gpu, root, "gpu")
         if terrain:
             off = "erf.suews.feedback=false"
             host_off = run(cpu, root, "cpu", off, suffix="_off")

@@ -446,7 +446,9 @@ The CPU and CUDA executables select the same scheme with
 atmosphere on the device. Every 300 s each MPI rank gathers the
 near-surface forcing, copies one batch to the host, calls the external
 SUEWS library on the CPU and copies the results back to the device.
-ERF applies the held fluxes on the device between exchanges. The column
+ERF applies the held fluxes on the device between exchanges. Each step
+that applies them returns a status record of three integers so that
+ERF can report a failure before continuing. The column
 states and the checkpoint files remain on the host. Diagnostic text
 requires an extra transfer.
 

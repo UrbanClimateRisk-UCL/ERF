@@ -162,6 +162,37 @@ struct SuewsSurface::Batch {
     Gpu::Buffer<Reply> reply;
     Gpu::Buffer<Trace> trace;
 
+    // A failed step is fatal. Initialise this record once per rank and
+    // leave it untouched on successful steps. Report the first error after
+    // completing both face passes, including in release builds.
+    struct FluxError {
+        enum { None, Invalid, Exhausted, Stress };
+        int kind, i, j;
+
+        void check () const
+        {
+            if (kind == None) { return; }
+            const char* reason = kind == Invalid ? "invalid state before surface forcing"
+                               : kind == Exhausted ? "surface forcing exhausted bottom cell heat or vapour"
+                               : "unstable surface stress, reduce fixed_dt";
+            Abort(std::string("SUEWS: ") + reason + " at " + column_id(i,j));
+        }
+
+        AMREX_GPU_DEVICE
+        void record (int code, int x, int y) noexcept
+        {
+#ifdef AMREX_USE_GPU
+            if (Gpu::Atomic::CAS(&kind, int(None), code) == None) {
+                i = x;
+                j = y;
+            }
+#else
+            FluxError{code, x, y}.check();
+#endif
+        }
+    };
+    Gpu::Buffer<FluxError> flux_error{FluxError{}};
+
     // The adapter owns the host workers and their Fortran stack sizes.
     // New headers allow one dispatch per rank. Existing ABI 1 installations
     // still use the scalar call, with the same order and per-column state.
@@ -775,18 +806,7 @@ void SuewsSurface::Advance_With_State (const int&, MultiFab& cons, MultiFab& u, 
 }
 
 namespace {
-AMREX_GPU_DEVICE
-void flux_failure (const char* message) noexcept
-{
-#if defined(AMREX_USE_CUDA)
-    // Device Abort can be a no-op under NDEBUG. Stop a non-physical
-    // update in release builds too, without a host poll on every step.
-    AMREX_DEVICE_PRINTF("%s\n", message);
-    __trap();
-#else
-    Abort(message);
-#endif
-}
+using FluxError = SuewsSurface::Batch::FluxError;
 
 struct ApplyCellFluxes {
     Array4<Real> s;
@@ -796,6 +816,7 @@ struct ApplyCellFluxes {
     Array4<Real> applied_rt, applied_rv, heat, water;
     bool metgrid;
     double dz, dt, cp;
+    FluxError* error;
 
     AMREX_GPU_DEVICE
     void operator() (int i, int j, int k) const noexcept
@@ -805,7 +826,10 @@ struct ApplyCellFluxes {
         Real& rt = s(i,j,k,RhoTheta_comp);
         Real& rv = s(i,j,k,RhoQ1_comp);
         if (!(rho > 0 && rt > 0 && rv >= 0)) {
-            flux_failure("SUEWS: invalid state before surface forcing");
+            // Keep the subsequent halo and face reads defined until abort.
+            d(i,j,k,0) = 1;
+            d(i,j,k,1) = 0;
+            error->record(FluxError::Invalid, i, j);
             return;
         }
         const Real exner = getExnergivenRTh(rt, R_d/cp, rv/rho);
@@ -813,7 +837,9 @@ struct ApplyCellFluxes {
         rt += dt * qh(i,j,k) / (depth * cp * exner);
         rv += dt * evap(i,j,k) / (depth * interval);
         if (!(rt > 0 && rv >= 0 && Math::isfinite(rt + rv))) {
-            flux_failure("SUEWS: surface forcing exhausted bottom cell heat or vapour");
+            d(i,j,k,0) = 1;
+            d(i,j,k,1) = 0;
+            error->record(FluxError::Exhausted, i, j);
             return;
         }
         // Measure the actual conserved-state increments, including rounding.
@@ -836,6 +862,7 @@ struct ApplyFaceStress {
     int dir;
     bool metgrid;
     double dz, dt;
+    FluxError* error;
 
     AMREX_GPU_DEVICE
     void operator() (int i, int j, int k) const noexcept
@@ -848,7 +875,7 @@ struct ApplyFaceStress {
         const Real frac = (dt/depth) * (d(i,j,k,1) + d(l,m,k,1)) /
                                         (d(i,j,k,0) + d(l,m,k,0));
         if (!(frac >= 0 && frac <= 1)) {
-            flux_failure("SUEWS: unstable surface stress, reduce fixed_dt");
+            error->record(FluxError::Stress, i, j);
             return;
         }
         face(i,j,k) *= 1 - frac;
@@ -886,7 +913,8 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
             cons.array(mfi), u.const_array(mfi), v.const_array(mfi), drag.array(mfi),
             metric, fields[QH].const_array(mfi), fields[Evap].const_array(mfi),
             fields[Ustar].const_array(mfi), applied_theta.array(mfi), applied_vapour.array(mfi),
-            fields[HeatAdded].array(mfi), fields[WaterAdded].array(mfi), metgrid, dz, dt, cp});
+            fields[HeatAdded].array(mfi), fields[WaterAdded].array(mfi), metgrid, dz, dt, cp,
+            batch->flux_error.data()});
     }
 
     // Interpolate stress coefficient and dry density to each staggered face.
@@ -902,9 +930,13 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
             const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
             const Box faces = surroundingNodes(mfi.validbox(), dir) & face_domain;
             ParallelFor(faces, ApplyFaceStress{
-                drag.const_array(mfi), metric, vel.array(mfi), dir, metgrid, dz, dt});
+                drag.const_array(mfi), metric, vel.array(mfi), dir, metgrid, dz, dt,
+                batch->flux_error.data()});
         }
     }
+    // Buffer::copyToHost synchronises this stream. The caller may use a
+    // different stream immediately, even on steps without a land exchange.
+    batch->flux_error.copyToHost()->check();
 }
 
 void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const MultiFab& v,

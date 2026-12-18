@@ -82,7 +82,9 @@ ERF uses AMReX for the atmospheric update, extraction of near-surface
 weather, and application of heat, water and momentum. Every 300 s each MPI
 rank gathers its columns into one persistent buffer. It copies these inputs
 to pinned host memory, advances the external library on the CPU, then
-copies a compact set of results back to the device. Diagnostic text
+copies a compact set of results back to the device. Each step that applies
+fluxes returns three integers for error reporting. Reading this status
+completes the velocity updates before ERF reuses the fields. Diagnostic text
 (`erf.suews.diagnostics=true`) requests an extra copy. The coupling
 never transfers the three-dimensional atmosphere to the host.
 NetCDF output and checkpoints have their own I/O costs.
@@ -116,6 +118,8 @@ restarts during an unfinished exchange. The [test](check_accelerator.py)
 sets an absolute floor for each continuous field and a relative tolerance
 of 10⁻⁸ for short CPU versus GPU comparisons. It requires matching clocks,
 site identities and metadata, and exact continuation of the CUDA run.
+A separate copy of the flat checkpoint imposes excessive stress. It must
+stop the first resumed step with a SUEWS diagnostic on both backends.
 Use fresh output directories. Pass `RRTMGP=ON` to both builds and the
 check to test interactive radiation with the additional dependencies above.
 
