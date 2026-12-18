@@ -7,7 +7,6 @@
 #include <AMReX_ParmParse.H>
 
 #include <algorithm>
-#include <string_view>
 
 #include "ERF_IndexDefines.H"
 
@@ -137,16 +136,13 @@ available_diagnostic_names (const SolverChoice& solver_choice,
 
     for (const auto& descriptor : diagnostic_catalog()) {
         if (is_land_surface_provider_field(descriptor)) {
-            // Only Noah-MP has a fallback inventory. SUEWS exchange fields
-            // require both the selected scheme and an explicit provider name.
+            // Only Noah-MP has a fallback inventory. A scheme-specific
+            // descriptor also has to match the selected provider.
             const bool available = active_lsm_names.empty()
                 ? has_noahmp
                 : active_lsm_contains(active_lsm_names, descriptor.name);
-            if (!available) {
-                continue;
-            }
-            if (std::string_view(descriptor.name).rfind("suews_", 0) == 0 &&
-                solver_choice.lsm_type != LandSurfaceType::SUEWS) {
+            if (!available || (descriptor.required_lsm &&
+                               *descriptor.required_lsm != solver_choice.lsm_type)) {
                 continue;
             }
         }

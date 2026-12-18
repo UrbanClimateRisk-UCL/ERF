@@ -185,10 +185,11 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
         field.define(ba, cons.DistributionMap(), 1, 0);
         field.setVal(0);
     }
-    completed.values.define(ba, cons.DistributionMap(), n_exchange + 2, 0);
-    completed.values.setVal(-999);
-    applied_theta = MultiFab(completed.values, make_alias, n_exchange, 1);
-    applied_vapour = MultiFab(completed.values, make_alias, n_exchange + 1, 1);
+    snapshot.define(ba, cons.DistributionMap(), n_exchange + 2, 0);
+    snapshot.setVal(-999);
+    completed.values = MultiFab(snapshot, make_alias, 0, n_exchange);
+    applied_theta = MultiFab(snapshot, make_alias, n_exchange, 1);
+    applied_vapour = MultiFab(snapshot, make_alias, n_exchange + 1, 1);
     drag.define(ba, cons.DistributionMap(), 2, IntVect(1,1,0));
     if (radiation) {
         Real t, a;
@@ -439,7 +440,7 @@ void SuewsSurface::Write_Lsm_Restart (const std::string& dir) const
         check_call(erf_suews_save(ctx.get(), path.c_str(), error, sizeof error),
                    "save", i, j, error);
     }
-    VisMF::Write(completed.values, dir + "/Exchange");
+    VisMF::Write(snapshot, dir + "/Exchange");
     ParallelDescriptor::Barrier();
     if (ParallelDescriptor::IOProcessor()) {
         std::ofstream os(dir + "/Header");
@@ -463,7 +464,7 @@ void SuewsSurface::Read_Lsm_Restart (const std::string& dir, int host_step)
         require(header == restart_header(restart_version), "incompatible restart header");
         require((is >> applied) && (!applied || (feedback && steps > stride)),
                 "invalid applied-flux status");
-        VisMF::Read(completed.values, dir + "/Exchange");
+        VisMF::Read(snapshot, dir + "/Exchange");
     }
     for (const auto& [ij, ctx] : columns) {
         const auto [i,j] = ij;

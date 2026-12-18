@@ -30,6 +30,10 @@ public:
     const LandSurfaceExchange* Lsm_Exchange () const override { return &completed; }
     std::optional<AppliedLandFluxes> Lsm_Applied_Fluxes () const override;
     amrex::Geometry Lsm_Geom () override { return surface; }
+    bool Get_Update_Status () override
+    {
+        return stride > 0 && steps > 0 && steps % stride == 0;
+    }
     int Get_LSM_Step () const override { return steps; }
     void Set_LSM_Step (int n) override { steps = n; }
     std::string Lsm_Restart_Name () const override { return "suews_restart"; }
@@ -43,8 +47,9 @@ private:
                  QH, Evap, Ustar, HeatAdded, WaterAdded, Count };
     static const std::array<std::string, Count> names;
     std::array<amrex::MultiFab, Count> fields;
-    // Do not expose rolling sums as completed exchanges. The last two
-    // components store the most recent ERF-step conservative fluxes.
+    // One checkpoint allocation, three disjoint views. Only named exchange
+    // components are public. Keep the two last-step fluxes separate.
+    amrex::MultiFab snapshot;
     LandSurfaceExchange completed;
     amrex::MultiFab applied_theta, applied_vapour;
     bool applied = false;

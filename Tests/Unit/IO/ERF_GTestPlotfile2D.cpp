@@ -702,6 +702,9 @@ TEST(Plotfile2DWaterPath, SuewsRequiresAnExactInventoryEntry)
     const auto partial = available_diagnostic_names(sc, false, {"suews_qh_applied", "albedo"});
     const amrex::Vector<std::string> expected{"albedo", "suews_qh_applied"};
     EXPECT_EQ(select_requested_plot_variables(exchange, partial).accepted, expected);
+    const auto mixed = available_diagnostic_names(sc, false,
+        {"suews_qh_applied", "albedo", "noahmp_vegetation_fraction"});
+    EXPECT_EQ(mixed, partial);
 }
 
 // Neither the Noah-MP fallback nor a stale inventory from a different
