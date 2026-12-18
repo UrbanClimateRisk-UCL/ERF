@@ -1194,6 +1194,12 @@ ERF::ReadCheckpointFile ()
                                                        bdy_times, start_bdy_time, final_bdy_time,
                                                        solverChoice.init_type == InitType::WRFInput);
 
+            if (solverChoice.init_type == InitType::Metgrid) {
+                const int expected = MetGridBdyVars::count(solverChoice.moisture_type != MoistureType::None,
+                                                          solverChoice.real_bdy_nudge_rho);
+                AMREX_ALWAYS_ASSERT_WITH_MESSAGE(nvars_erfbdy == expected,
+                    "Regenerate erfbdy for the selected Metgrid moisture and density boundary options");
+            }
             Print() << "Restart: erfbdy file contains " << ntimes_erfbdy << " times" << std::endl;
 
             bdy_data_xlo.resize(ntimes_erfbdy);

@@ -42,7 +42,7 @@ read_subdomain_from_metgrid(int /*lev*/, const std::string& fname, int& ratio, i
 }
 
 void
-read_from_metgrid (int lev, int itime, bool use_moisture,
+read_from_metgrid (int lev, bool read_psfc, bool use_moisture,
                    const Box& domain, const std::string& fname,
                    std::string& NC_dateTime, double& NC_epochTime,
                    int& flag_psfc, int& flag_msf,
@@ -143,7 +143,7 @@ read_from_metgrid (int lev, int itime, bool use_moisture,
     NC_fabs.push_back(&NC_LON_fab);       NC_fnames.push_back("XLONG_M");   NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
     NC_fabs.push_back(&NC_hgt_fab);       NC_fnames.push_back("HGT_M");     NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
 
-    if (itime == 0) {
+    if (read_psfc) {
         NC_fabs.push_back(&NC_psfc_fab);  NC_fnames.push_back("PSFC");      NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
     }
     NC_fabs.push_back(&NC_msfu_fab);      NC_fnames.push_back("MAPFAC_U");  NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);

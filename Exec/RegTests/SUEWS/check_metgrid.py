@@ -50,7 +50,7 @@ def weather(path, hour):
             field(key, a, volume=True)
         field("UU", 4+hour/6+0.002*z[:, :, :1], True, "x")
         field("VV", 3+0.001*z[:, :1, :], True, "y")
-        for key, a in dict(PSFC=PSFC, MAPFAC_M=MAP, HGT_M=HEIGHT, LANDMASK=1,
+        for key, a in dict(PSFC=PSFC-60*(hour-12), MAPFAC_M=MAP, HGT_M=HEIGHT, LANDMASK=1,
                            XLAT_M=51+Y/100, XLONG_M=-0.2+X/100, SKINTEMP=290).items():
             field(key, a)
         field("MAPFAC_U", np.pad(MAP, ((0, 0), (0, 1)), "edge"), stagger="x")
@@ -96,6 +96,26 @@ def snapshot(path, step, stream):
         return data
 
 
+def boundary_pressure(run, data):
+    """Use the three independent boundary fields to recover each input PSFC."""
+    for index in (0, 1):
+        path = run / "erfbdy" / f"Time_{index:06d}"
+
+        def face(component):
+            with (path / f"BdyData_xlo_var{component}").open("rb") as stream:
+                header = stream.readline()
+                check(header.startswith(b"FAB") and b"(8 7 6 5 4 3 2 1)" in header,
+                      "expected a little-endian double FAB")
+                return np.fromfile(stream, dtype="<f8").reshape(8, NY, 3)[0]
+
+        theta, qv, density = (face(n) for n in (2, 3, 4))
+        p = 1.e5 * (density*287*theta*(1 + qv*461.505/287)/1.e5)**1.4
+        h = data["height"][0, :, :3] - HEIGHT.astype("f4")[:, :3]
+        predicted = p + density*(1 + qv)*9.81*h
+        expected = (PSFC-360*index).astype("f4")[:, :3]
+        np.testing.assert_allclose(predicted, expected, atol=1.e-7, rtol=0)
+
+
 def verify(exe, kcl, root):
     root.mkdir(parents=True)
     write_sites(root, kcl)
@@ -120,6 +140,7 @@ amr.max_grid_size = 8
 erf.terrain_type = StaticFittedMesh
 erf.terrain_z_levels = 0 60 120 200 300 440 620 850 1120
 erf.real_width = 3
+erf.real_bdy_nudge_rho = true
 erf.suews.grid_file = ../map.nc
 erf.suews.yaml = ../shared.yml
 erf.suews.diagnostics = false
@@ -147,6 +168,7 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
         z = a["height"] - s["height"]
         check(np.min(np.diff(z, axis=0)) > 0 and np.ptp(s["height"]) > 1, "flat terrain")
         if step == 0:
+            boundary_pressure(on, a)
             ps = (a["pressure"][0] + (a["height"][0] - HEIGHT.astype("f4"))
                   * a["density"][0]*(1+a["qv"][0])*9.81)
             np.testing.assert_allclose(ps, PSFC.astype("f4"), atol=1.e-7, rtol=0)
@@ -178,11 +200,18 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
                              ("wind_ms", np.hypot(sample("x_velocity"), sample("y_velocity")))):
             np.testing.assert_allclose(s["suews_"+field][0], value, rtol=0, atol=1.e-9)
         prev = s
+    simulate(exe, root, "wrong_density", "erf.restart=../on/chk00225",
+             "erf.erfbdy_file=../on/erfbdy", "erf.real_bdy_nudge_rho=false",
+             error="Regenerate erfbdy")
     simulate(exe, root, "too_high", "erf.terrain_z_levels=0 100 180 260 340 440 620 850 1120",
              error="unbracketed measurement height")
     with Dataset(root / "next.nc", "r+") as ds:
         ds["LANDMASK"][0, 3, 10] = 0
     simulate(exe, root, "later_water", error="requires LANDMASK = 1")
+    with Dataset(root / "next.nc", "r+") as ds:
+        ds["LANDMASK"][0, 3, 10] = 1
+        ds.renameVariable("PSFC", "no_PSFC")
+    simulate(exe, root, "later_pressure", error="require PSFC at every time")
     with Dataset(root / "start.nc", "r+") as ds:
         ds.renameVariable("RH", "no_RH")
     simulate(exe, root, "absent_rh", error="requires RH")

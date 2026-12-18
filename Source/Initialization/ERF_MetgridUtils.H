@@ -9,7 +9,7 @@
 
 void
 read_from_metgrid (int lev,
-                   int itime,
+                   bool read_psfc,
                    bool use_moisture,
                    const amrex::Box& domain,
                    const std::string& fname,
