@@ -169,6 +169,12 @@ if(SUEWS_ROOT)
 endif()
 option(ERF_ENABLE_SUEWS "Enable the external SUEWS land surface model" ${_erf_suews_default})
 
+# Reject unsupported hosts before probing a GPU toolchain or building AMReX.
+if(ERF_ENABLE_SUEWS AND
+   (NOT ERF_PRECISION STREQUAL "DOUBLE" OR ERF_ENABLE_CUDA OR ERF_ENABLE_HIP OR ERF_ENABLE_SYCL))
+  message(FATAL_ERROR "SUEWS requires a double precision CPU build")
+endif()
+
 #Other parameterizations
 option(ERF_ENABLE_WINDFARM "Enable wind farm parameterizations" OFF)
 option(ERF_ENABLE_WSM6_FORT "Enable WSM6 Fortran bridge calls" OFF)
@@ -661,9 +667,6 @@ endif()
 ########################## SUEWS ####################################
 
 if(ERF_ENABLE_SUEWS)
-  if(NOT ERF_PRECISION STREQUAL "DOUBLE" OR ERF_ENABLE_CUDA OR ERF_ENABLE_HIP OR ERF_ENABLE_SYCL)
-    message(FATAL_ERROR "SUEWS requires a double precision CPU build")
-  endif()
   if(NOT SUEWS_ROOT OR NOT EXISTS "${SUEWS_ROOT}/include/erf_suews.h" OR
      NOT EXISTS "${SUEWS_ROOT}/lib/liberf_suews.so")
     message(FATAL_ERROR "SUEWS_ROOT must contain include/erf_suews.h and lib/liberf_suews.so")
