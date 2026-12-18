@@ -54,6 +54,7 @@ def prepare(root, kcl, terrain, rrtmgp):
     text += f"""
 amrex.verbose = 1
 amrex.the_arena_is_managed = 0
+amrex.the_arena_init_size = 268435456
 amrex.use_gpu_aware_mpi = 0
 amr.n_cell = {nx} {ny} 8
 amr.max_grid_size = 8

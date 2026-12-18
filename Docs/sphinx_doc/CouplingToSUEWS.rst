@@ -484,8 +484,11 @@ separate run directory so both sets of NetCDF files remain available.
 .. code-block:: bash
 
    make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
-       RUN="$WORK/cuda/mapped-true" MINUTES=30
+       RUN="$WORK/cuda/mapped-true" MINUTES=30 \
+       ERF_ARGS="amrex.the_arena_init_size=268435456 amrex.use_gpu_aware_mpi=0"
 
+The example requests an initial 256 MiB device memory pool. AMReX can
+grow the pool as needed. The single rank uses no GPU-aware MPI transfers.
 The output variables, units and exchange clock are identical on the two
 backends. Compare the same grid, duration and output frequency. Include
 start-up and file writes when measuring turnaround. A single GPU can

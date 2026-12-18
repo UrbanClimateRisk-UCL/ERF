@@ -109,7 +109,8 @@ make -C "$case_dir" check-accelerator KCL="$kcl" \
 
 The test runs the mapped sounding and a separate Metgrid case with rain,
 terrain and multiple boxes on one MPI rank. It requires the CUDA start-up
-message and uses device memory with managed allocation disabled. It checks
+message and uses device memory with managed allocation disabled. The
+initial AMReX memory pool is 256 MiB and can grow. The test checks
 the forcing, fluxes and atmospheric response, switches feedback off, and
 restarts during an unfinished exchange. The [test](check_accelerator.py)
 sets an absolute floor for each continuous field and a relative tolerance

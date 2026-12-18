@@ -85,12 +85,16 @@ GPU. Use the same prepared inputs and a single MPI rank.
 
 ```bash
 make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
-    RUN="$WORK/cuda/mapped-true" MINUTES=30
+    RUN="$WORK/cuda/mapped-true" MINUTES=30 \
+    ERF_ARGS="amrex.the_arena_init_size=268435456 amrex.use_gpu_aware_mpi=0"
 ```
 
 Check for CUDA initialisation in `$WORK/cuda/mapped-true/run.log`. The
 native output names and the analysis recipe are unchanged. The atmosphere
 runs on the GPU and the external SUEWS library runs on the host.
+`ERF_ARGS` passes runtime options after `inputs`. This example starts the
+AMReX device memory pool at 256 MiB. It can grow on demand. The single
+rank can run with MPI libraries that lack GPU support.
 
 This first run prescribes KCL downwelling radiation across the domain.
 It isolates land and dynamical differences under common radiation. The file
