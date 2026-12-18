@@ -10,8 +10,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from common import FLUXES, SITES, TIMES, digest, require
-from score import aggregate, read_exchanges
+from common import FLUXES, SITES, digest, require
+from score import aggregate, scored_host
 
 
 def identity(case):
@@ -28,7 +28,8 @@ def identity(case):
     return meta, cfg
 
 
-def compare(work, offline, tower, erf):
+def compare(work, offline, tower, erf, fmt="log"):
+    require(tower.resolve() != erf.resolve(), "Use separate work directories for the two rain sources")
     work.mkdir(exist_ok=True, parents=True)
     metrics, water = [], []
     fig, axes = plt.subplots(2, 2, figsize=(11.5, 7.4), sharex=True, sharey="row")
@@ -45,22 +46,12 @@ def compare(work, offline, tower, erf):
             require(identity(case) == identity(root / "cases" / site),
                     "Inputs differ between experiments")
             for enabled in (False, True):
-                flag = str(enabled).lower()
-                log = root / "column" / site / flag / (flag + ".log")
-                require(digest(log.parent / "column.yml") == digest(root / "cases" / site / "config.yml"),
-                        "Host used a different configuration")
-                frame, _, _, _, feedback = read_exchanges(log, (0, 0))
-                require(enabled == feedback and len(frame) == len(TIMES), "Unexpected host run")
-                frame.index = TIMES
+                frame, path = scored_host(root, site, enabled, fmt)
                 np.testing.assert_allclose(frame[["sw_down", "lw_down"]], forcing[["sw_down", "lw_down"]],
                                            atol=1e-8, rtol=0)
                 if mode == "Tower rain":
                     np.testing.assert_allclose(frame.rain_mm, forcing.rain_mm, atol=1e-10, rtol=0)
-                np.testing.assert_allclose(frame.cumulative, frame.rain_mm.cumsum(), atol=1e-9, rtol=0)
-                np.testing.assert_allclose(frame.qn + frame.qf, frame.qh + frame.qe + frame.qs,
-                                           atol=1e-8, rtol=0)
                 name = mode + (" · on" if enabled else " · off")
-                path = root / ("host_on" if enabled else "host_off") / site / "i0_j0"
                 data[name] = path
                 means = aggregate(frame)
                 pairs = pd.read_csv(path / "pairs.csv")
@@ -107,5 +98,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["work", "offline", "tower", "erf"]:
         parser.add_argument(name, type=Path)
+    parser.add_argument("--format", choices=("log", "netcdf"), default="log")
     args = parser.parse_args()
-    compare(args.work, args.offline, args.tower, args.erf)
+    compare(args.work, args.offline, args.tower, args.erf, args.format)

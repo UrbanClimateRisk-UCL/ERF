@@ -69,6 +69,10 @@ that a branch is not broken.
 dispatch. The full portability matrix: CUDA, HIP, SYCL, Windows, Windows-MPI,
 macOS, the ERF CI matrix, and a Doxygen docs rebuild.
 
+The Linux SUEWS workflow uses the integration-tier `run-erf-ci` gate. It
+builds the pinned library in isolation and runs the short synthetic ERF
+case. The standard and Noah-MP jobs still build without SUEWS.
+
 A feature workflow also runs at integration tier for *any* code change, not just
 changes to its own files, because a core solver edit can break a feature build
 without touching a single file the feature owns.
