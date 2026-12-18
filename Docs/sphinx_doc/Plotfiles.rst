@@ -91,6 +91,14 @@ variable names and stores units, long names and applicable missing values
 as NetCDF attributes. See the :ref:`SUEWS example <SUEWSOutput>`,
 :ref:`sec:Provenance` and :ref:`sec:Plotfile2DMetadata`.
 
+For a single static fitted level, the native NetCDF files give physical
+cell-centre heights in the 3D ``z_grid`` and the ground elevation in the
+2D ``z_grid``. Reshape these coordinate vectors in ``(nz,ny,nx)`` order.
+The 2D stream has ``nz=1``. Heights are in metres above the model datum.
+To obtain heights above ground subtract the local ground elevation.
+The :ref:`London regional example <SUEWSRegion>` also requests
+``z_phys``, ``z_surf``, ``lat_m`` and ``lon_m`` for analysis.
+
 Subvolume output uses the native AMReX single-level plotfile writer. The
 standard 3D and 2D format parameters do not select a NetCDF subvolume format.
 

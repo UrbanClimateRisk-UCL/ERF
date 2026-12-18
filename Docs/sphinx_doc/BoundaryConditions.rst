@@ -216,7 +216,15 @@ the observation data in the interior of the domain. We explicitly note that the 
 velocity on a domain boundary are set to the observational data and the RHS for these points
 is assigned the BDY tendency. The user may specify (in the inputs file) the total
 width of the interior boundary region with ``erf.real_width = <Int>`` (yellow + blue).
-The real BCs are only imposed for :math:`\psi = \left\{ \theta; \; q_v; \; u; \; v \right\}`.
+By default, the targets are potential temperature, horizontal velocity
+and, when active, water vapour. For real WRFInput or Metgrid boundaries,
+``erf.real_bdy_nudge_rho = true`` also imposes and relaxes dry density.
+This option is off by default. Metgrid reconstructs the density profile
+from surface pressure, height, potential temperature and available water
+vapour using the same hydrostatic integration as initialisation. Supply
+``PSFC`` at every forcing time, disable ``metgrid_debug_psfc`` and use
+full-height boxes. Regenerate the boundary cache when changing the
+forcing, moisture or density settings. See :ref:`SUEWSRegion` for an example.
 
 .. |wrfbdy| image:: figures/wrfbdy_BCs.png
            :width: 600
@@ -252,11 +260,11 @@ For turbulent inflow perturbations, including the ``erf.perturbation_type`` opti
 their placement on level subdomains, see :doc:`InflowTurbulenceGeneration`.
 
 ERF Boundary Data Files
-----------------------
+-----------------------
 
 For real lateral boundary conditions, ``init_type`` of ``metgrid`` or ``wrfinput``, ERF can
 write lateral boundary data to an AMReX-native file during initialization. The file name is
-configurable with ``erf.erfbdy_file`` (default ``"erfbdy"``). Use of the the erfbdy file is
+configurable with ``erf.erfbdy_file`` (default ``"erfbdy"``). Use of the erfbdy file is
 mandatory for ``init_type`` of ``metgrid``, but can be optionally disabled for ``init_type``
 of ``wrfinput`` with ``erf.write_erfbdy = false`` so that the boundary data is processed
 as-needed during time integration.
