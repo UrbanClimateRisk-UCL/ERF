@@ -133,18 +133,93 @@ unsafe extern "C" fn erf_suews_create(
     err: *mut c_char,
     cap: usize,
 ) -> Handle {
+    let mut handle = ptr::null_mut();
+    let mut failed = 0;
+    // Batch creation writes no handles on error.
     unsafe {
-        boundary(err, cap, ptr::null_mut(), || {
-            let yaml = path(yaml_path)?;
-            let column = worker(|| Column::new(&yaml, grid_id, dt_seconds))?;
+        erf_suews_create_batch(
+            1,
+            &yaml_path,
+            &grid_id,
+            dt_seconds,
+            &mut handle,
+            &mut failed,
+            err,
+            cap,
+        );
+    }
+    handle
+}
+
+#[no_mangle]
+unsafe extern "C" fn erf_suews_create_batch(
+    count: usize,
+    paths: *const *const c_char,
+    grids: *const c_int,
+    dt: c_int,
+    handles: *mut Handle,
+    failed: *mut usize,
+    err: *mut c_char,
+    cap: usize,
+) -> c_int {
+    // SAFETY: arrays of count entries, valid C strings and disjoint output
+    // storage are the caller's responsibility. Copy paths before dispatch.
+    unsafe {
+        boundary(err, cap, 1, || {
+            if failed.is_null() || !failed.is_aligned() {
+                return Err("missing or misaligned batch error index".into());
+            }
+            failed.write(count);
+            if count == 0 {
+                return Ok(0);
+            }
+            if count > isize::MAX as usize / size_of::<Result<Column>>()
+                || paths.is_null()
+                || grids.is_null()
+                || handles.is_null()
+                || !paths.is_aligned()
+                || !grids.is_aligned()
+                || !handles.is_aligned()
+            {
+                return Err("invalid SUEWS create batch size or array".into());
+            }
+            let mut sites = Vec::with_capacity(count);
+            for i in 0..count {
+                failed.write(i);
+                sites.push((path(*paths.add(i))?, *grids.add(i)));
+            }
+            failed.write(count);
+            let results: Vec<_> = worker(|| {
+                Ok(sites
+                    .par_iter()
+                    .map(|(yaml, grid)| {
+                        Column::new(yaml, *grid, dt).map(|column| Arc::new(Mutex::new(column)))
+                    })
+                    .collect())
+            })?;
+            // Validate in input order before publishing any handle.
+            let mut columns = Vec::with_capacity(count);
+            for (i, result) in results.into_iter().enumerate() {
+                failed.write(i);
+                columns.push(result?);
+            }
+            failed.write(count);
             let mut registry = COLUMNS.lock().map_err(|_| "registry poisoned")?;
-            let id = registry
+            let last = registry
                 .last
-                .checked_add(1)
+                .checked_add(count)
                 .ok_or("SUEWS handle space exhausted")?;
-            registry.last = id;
-            registry.live.insert(id, Arc::new(Mutex::new(column)));
-            Ok(id as Handle)
+            registry
+                .live
+                .try_reserve(count)
+                .map_err(|e| e.to_string())?;
+            for (i, column) in columns.into_iter().enumerate() {
+                let id = registry.last + i + 1;
+                registry.live.insert(id, column);
+                handles.add(i).write(id as Handle);
+            }
+            registry.last = last;
+            Ok(0)
         })
     }
 }

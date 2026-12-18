@@ -34,12 +34,37 @@ static void batch_test()
     char err[512] = {};
     void* handles[count]{};
     void* control[count]{};
+    const char* paths[count]{};
+    int grids[count]{};
     for (int i = 0; i < count; ++i) {
-        handles[i] = erf_suews_create("two.yml", i%2 + 1, 300, err, sizeof err);
-        control[i] = erf_suews_create("two.yml", i%2 + 1, 300, err, sizeof err);
-        assert(handles[i] && control[i]);
+        paths[i] = "two.yml";
+        grids[i] = i%2 + 1;
+        control[i] = erf_suews_create(paths[i], grids[i], 300, err, sizeof err);
+        assert(control[i]);
     }
-    size_t failed = 0;
+    size_t failed = 1;
+    assert(!erf_suews_create_batch(0, nullptr, nullptr, 300, nullptr, &failed, err, sizeof err));
+    assert(!failed && !*err);
+    assert(erf_suews_create_batch(count, paths, grids, 300, handles, nullptr, err, sizeof err));
+    assert(erf_suews_create_batch(count, nullptr, grids, 300, handles, &failed, err, sizeof err));
+    assert(failed == count && *err);
+    assert(erf_suews_create_batch(count, paths, nullptr, 300, handles, &failed, err, sizeof err));
+    assert(erf_suews_create_batch(count, paths, grids, 300, nullptr, &failed, err, sizeof err));
+    assert(erf_suews_create_batch(size_t(-1), paths, grids, 300, handles, &failed, err, sizeof err));
+    auto create = [&]() { return erf_suews_create_batch(count, paths, grids, 300, handles,
+                                                        &failed, err, sizeof err); };
+    paths[2] = nullptr;
+    assert(create() && failed == 2 && *err);
+    paths[2] = "absent.yml";
+    grids[1] = 99;
+    assert(create() && failed == 1 && std::strstr(err, "gridiv 99"));
+    for (auto h : handles) { assert(!h); }
+    grids[1] = 2;
+    assert(create() && failed == 2 && std::strstr(err, "absent.yml"));
+    for (auto h : handles) { assert(!h); }
+    paths[2] = "two.yml";
+    assert(!create() && failed == count && !*err);
+    for (auto h : handles) { assert(h); }
     ErfSuewsForcing in[count]{};
     ErfSuewsFlux out[count]{};
     assert(!erf_suews_step_batch(0, nullptr, nullptr, nullptr, &failed, err, sizeof err));

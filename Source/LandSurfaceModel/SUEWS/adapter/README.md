@@ -132,6 +132,14 @@ Kernel warnings, missing required outputs and bridge errors fail the step.
 A rejected step leaves the state and output unchanged. Recreate a handle
 after an internal panic. Native process faults cannot be recovered by Rust.
 
+When the header defines `ERF_SUEWS_HAS_BATCH_CREATE`, pass arrays of
+YAML paths and grid IDs to `erf_suews_create_batch`. The call opens one
+independent handle per row in input order. Existing handles and output
+slots are unchanged on failure. The same file may appear in several
+rows. Keep all files unchanged for the duration of the call. The adapter
+can parse different sites concurrently without sharing evolving state.
+For older installations, ERF calls `erf_suews_create` for each row.
+
 The optional ABI 1 extension `erf_suews_step_batch` takes parallel arrays
 of handles, forcing records and output records. Use the matching header
 and library from one installation. A consumer built with an older header
@@ -147,8 +155,9 @@ the adapter calculates candidate updates for independent columns in
 bounded groups and commits them in input order. The count is a runtime
 choice and can change when restarting from a checkpoint.
 
-Pass a separate writable `size_t` for the error index. An empty batch
-succeeds and may use null arrays. A missing, stale or duplicate handle is
+Both batch calls require a separate writable `size_t` for the error index.
+An empty batch succeeds and may use null arrays. When stepping columns,
+a missing, stale or duplicate handle is
 rejected before any state advances. If a step fails, the successful prefix
 has advanced and the failing and later rows are untouched. The index is
 zero-based or equals the count for success or a non-column failure.

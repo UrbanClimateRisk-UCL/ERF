@@ -103,6 +103,16 @@ if the launcher otherwise binds the rank to a single core. Check
 `workers per rank = 4` in the log. Compare elapsed times with the default
 of one worker using the same duration, grid layout and output schedule.
 
+The default six boxes allow the CPU example to spread work across six
+ranks. To measure the launch overhead on one GPU, repeat the single-rank
+run in another directory with
+`amr.max_grid_size=128 amr.max_grid_size_x=128 amr.max_grid_size_y=128`
+appended to `ERF_ARGS`. This puts the 36 × 24 × 40 cells in one box.
+Keep `amr.n_cell` and the forcing files unchanged. Check `num_blocks`
+in both NetCDF streams. Measure the entire run, then use the
+[profiling timers](../SUEWS/README.md#nvidia-gpu-execution) to separate
+site loading and cold start from subsequent exchanges.
+
 This first run prescribes KCL downwelling radiation across the domain.
 It isolates land and dynamical differences under common radiation. The file
 suffix is the atmospheric step at 10 s per step. `run` writes `inputs`

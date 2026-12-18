@@ -135,8 +135,10 @@ impl Site {
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let hash = format!("{:x}", Sha256::digest(source.as_bytes()));
-        let mut recent = RECENT.lock().map_err(|_| "configuration cache poisoned")?;
-        if let Some(site) = recent.upgrade() {
+        // Hold the lock only while reading or replacing the weak reference.
+        // Distinct sites can be parsed concurrently.
+        let recent = || RECENT.lock().map_err(|_| "configuration cache poisoned");
+        if let Some(site) = recent()?.upgrade() {
             if site.hash == hash && site.cfg.site_scalars.gridiv == grid {
                 return Ok(site);
             }
@@ -203,7 +205,7 @@ impl Site {
             return Err("unsupported physics: use the resolved KCL options with supplied Ldown (make example)".into());
         }
         let site = Arc::new(Self { yaml, hash, cfg });
-        *recent = Arc::downgrade(&site);
+        *recent()? = Arc::downgrade(&site);
         Ok(site)
     }
 }

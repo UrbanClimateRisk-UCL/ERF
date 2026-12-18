@@ -128,9 +128,12 @@ the default and restart with a single worker. Use a fresh `OUTPUT` for
 each test. An installation with only the scalar ABI accepts one worker.
 
 Use `tiny_profiler.print_threshold=0` to see the full timing breakdown.
-`SuewsSurface::exchange` includes `gather`, `forcingToHost`, `prepare`,
+The `SuewsSurface::create_columns` timer covers opening the sites during
+initialisation. At run time, `SuewsSurface::exchange` includes `gather`, `forcingToHost`, `prepare`,
 `library`, `validate`, `fluxesToDevice` and `publish`.
-`SuewsSurface::apply_fluxes` runs on atmospheric steps. Asynchronous
+The `cold_start` and `continuation` timers separate the first library
+call from subsequent calls. `SuewsSurface::apply_fluxes` runs on
+atmospheric steps. Asynchronous
 device work can be charged to a later synchronisation. Compare elapsed
 times for identical domains, output schedules and simulated durations.
 Do not add nested timers or interpret the [standalone library benchmark](../SUEWS_Cost)

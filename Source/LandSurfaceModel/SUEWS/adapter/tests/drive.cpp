@@ -22,11 +22,33 @@ int main(int argc, char **argv)
     const auto file = [](const char *prefix, int i) {
         return std::string(prefix) + std::to_string(i) + ".json";
     };
-    for (int i = 0; i < std::stoi(argv[2]); ++i) {
-        columns.emplace_back(erf_suews_create(argv[1], 1, 300, err, sizeof err), erf_suews_destroy);
-        if (!columns.back() ||
-            (std::string(argv[4]) != "-" &&
-             erf_suews_load(columns.back().get(), file(argv[4], i).c_str(), err, sizeof err))) {
+    const int n = std::stoi(argv[2]);
+    if (n < 1) return 2;
+    columns.reserve(n);
+    if (batch) {
+        std::vector<const char*> paths(n, argv[1]);
+        std::vector<int> ids(n, 1);
+        std::vector<void*> contexts(n);
+        size_t failed;
+        if (erf_suews_create_batch(n, paths.data(), ids.data(), 300, contexts.data(),
+                                   &failed, err, sizeof err)) {
+            std::cerr << "create column " << failed << " " << err << '\n';
+            return 1;
+        }
+        for (auto p : contexts) columns.emplace_back(p, erf_suews_destroy);
+    } else {
+        for (int i = 0; i < n; ++i) {
+            auto p = erf_suews_create(argv[1], 1, 300, err, sizeof err);
+            if (!p) {
+                std::cerr << err << '\n';
+                return 1;
+            }
+            columns.emplace_back(p, erf_suews_destroy);
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        if (std::string(argv[4]) != "-" &&
+            erf_suews_load(columns[i].get(), file(argv[4], i).c_str(), err, sizeof err)) {
             std::cerr << err << '\n';
             return 1;
         }

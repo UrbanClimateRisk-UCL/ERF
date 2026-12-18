@@ -24,6 +24,12 @@ int erf_suews_abi_version(void);
 int erf_suews_set_workers(int n, char *err, size_t cap);
 int erf_suews_metadata(void *ctx, ErfSuewsMetadata *out, char *err, size_t cap);
 void *erf_suews_create(const char *yaml_path, int grid_id, int dt_seconds, char *err, size_t cap);
+/* Open independent columns in one call. Provide count paths, ids and
+ * writable handle slots. No handles are published on failure. The error
+ * index uses the same convention as erf_suews_step_batch. */
+#define ERF_SUEWS_HAS_BATCH_CREATE 1
+int erf_suews_create_batch(size_t count, const char *const *yaml_paths, const int *grid_ids,
+                           int dt_seconds, void **handles, size_t *failed, char *err, size_t cap);
 int erf_suews_step(void *ctx, const ErfSuewsForcing *in, ErfSuewsFlux *out, char *err, size_t cap);
 /* Optional extension. Inputs, outputs and handles are disjoint arrays of
  * count entries. Handles must be live and distinct. failed is required and

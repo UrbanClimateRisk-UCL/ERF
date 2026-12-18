@@ -501,28 +501,15 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
         fields[Albedo].setVal(a);
     }
 
-    auto create_column = [&](int i, int j, int id, const std::string& path) {
-        char error[1024]{};
-        Context ctx(erf_suews_create(path.c_str(), id, interval, error, sizeof error),
-                    erf_suews_destroy);
-        if (!ctx) {
-            Abort("SUEWS create failed at " + column_id(i,j) + " for grid " +
-                  std::to_string(id) + " in " + path + ": " + error);
-        }
-        ErfSuewsMetadata meta{};
-        check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
-                   "metadata", i, j, error);
-        require(std::abs(meta.height_m - height) < 1.e-8,
-                "height differs from selected YAML site " + std::to_string(id));
-        require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
-                "UTC offset differs from selected YAML site " + std::to_string(id));
-        columns.emplace(Column{i,j}, ColumnState{id, std::move(ctx)});
+    struct SiteRequest {
+        int i, j, id;
+        std::string path;
     };
-
+    std::vector<SiteRequest> requests;
     if (grid_file.empty()) {
         for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
             LoopOnCpu(mfi.validbox(), [&](int i, int j, int) {
-                create_column(i, j, grid_id, yaml);
+                requests.push_back({i, j, grid_id, yaml});
             });
         }
     } else {
@@ -549,10 +536,65 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
             auto path = yaml;
             if (pos != std::string::npos) { path.replace(pos, token.size(), std::to_string(id)); }
             for (const auto& [i,j] : cells) {
-                create_column(i, j, id, path);
-                // Keep SUEWS_EXCHANGE rows unchanged. Site selection is static.
-                if (diagnostics) { AllPrint() << "SUEWS_SITE " << i << ' ' << j << ' ' << id << '\n'; }
+                requests.push_back({i, j, id, path});
             }
+        }
+    }
+
+    // Validation and diagnostics follow the original order, even when the
+    // host library reads different sites concurrently.
+    std::vector<Context> contexts;
+    contexts.reserve(requests.size());
+    {
+        BL_PROFILE("SuewsSurface::create_columns");
+        auto failed = [&](std::size_t n, const char* why) {
+            if (n >= requests.size()) {
+                Abort(std::string("SUEWS create failed: ") + why);
+            }
+            const auto& [i, j, id, path] = requests[n];
+            Abort("SUEWS create failed at " + column_id(i,j) + " for grid " +
+                  std::to_string(id) + " in " + path + ": " + why);
+        };
+        char error[1024]{};
+#ifdef ERF_SUEWS_HAS_BATCH_CREATE
+        std::vector<const char*> paths;
+        std::vector<int> grids;
+        paths.reserve(requests.size());
+        grids.reserve(requests.size());
+        for (const auto& r : requests) {
+            paths.push_back(r.path.c_str());
+            grids.push_back(r.id);
+        }
+        std::vector<void*> raw(requests.size());
+        std::size_t index = 0;
+        if (erf_suews_create_batch(raw.size(), paths.data(), grids.data(), interval,
+                                   raw.data(), &index, error, sizeof error) != 0) {
+            failed(index, error);
+        }
+        for (auto p : raw) { contexts.emplace_back(p, erf_suews_destroy); }
+#else
+        for (const auto& r : requests) {
+            auto p = erf_suews_create(r.path.c_str(), r.id, interval, error, sizeof error);
+            if (!p) { failed(contexts.size(), error); }
+            contexts.emplace_back(p, erf_suews_destroy);
+        }
+#endif
+    }
+    for (std::size_t n = 0; n < requests.size(); ++n) {
+        const auto& r = requests[n];
+        const int i = r.i, j = r.j, id = r.id;
+        auto& ctx = contexts[n];
+        char error[1024]{};
+        ErfSuewsMetadata meta{};
+        check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
+                   "metadata", i, j, error);
+        require(std::abs(meta.height_m - height) < 1.e-8,
+                "height differs from selected YAML site " + std::to_string(id));
+        require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
+                "UTC offset differs from selected YAML site " + std::to_string(id));
+        columns.emplace(Column{i,j}, ColumnState{id, std::move(ctx)});
+        if (diagnostics && !grid_file.empty()) {
+            AllPrint() << "SUEWS_SITE " << i << ' ' << j << ' ' << id << '\n';
         }
     }
     Gpu::LaunchSafeGuard launch(true);
@@ -929,7 +971,10 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
                 std::max(a.wind, minimum_wind), a.rh, a.tair, a.hpa, a.rain, a.sw, a.lw};
         }
     }
-    b.advance();
+    {
+        BL_PROFILE(n == 1 ? "SuewsSurface::cold_start" : "SuewsSurface::continuation");
+        b.advance();
+    }
     {
         BL_PROFILE("SuewsSurface::validate");
         for (std::size_t p = 0; p < b.sites.size(); ++p) {

@@ -493,11 +493,13 @@ grow the pool as needed. The single rank uses no GPU-aware MPI transfers.
 The library defaults to one CPU worker per MPI rank. If the scheduler
 allocates several CPU cores to a rank, allow it to use those cores and
 append, for example, ``erf.suews.workers=4`` to ``ERF_ARGS`` for four
-workers. Each worker advances independent land columns. The adapter
+workers. The adapter can then read sites in parallel at start-up
+and advance independent columns during each exchange. It
 commits the results in column order. Worker count can change on restart.
 Older scalar libraries accept only one worker. To check the threaded
 path, repeat ``check-accelerator`` with ``WORKERS=4`` and a fresh output
 directory.
+
 The output variables, units and exchange clock are identical on the two
 backends. Compare the same grid, duration and output frequency. Include
 start-up and file writes when measuring turnaround. A single GPU can
@@ -514,8 +516,8 @@ bridge, the resolved YAML or the native state may require adapter changes
 even if the C interface stays the same. ERF checks the library's ABI
 version at start-up. For incompatible changes to the C functions or
 records, increment both ``ERF_SUEWS_ABI`` and the version returned by
-``erf_suews_abi_version()``. The optional batch entry point preserves the
-scalar ABI and uses the same state. Keep the installed header and shared
+``erf_suews_abi_version()``. The optional batch entry points for creating and advancing columns
+preserve the scalar ABI and use the same state. Keep the installed header and shared
 library from the same build.
 
 When testing a new revision, change the adapter's ``SUEWS_REVISION`` file.
