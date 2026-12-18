@@ -63,6 +63,11 @@ pressure differs from ERA5 pressure over its coarser terrain. ERA5 data are
 modified Copernicus Climate Change Service information. Neither the European
 Commission nor ECMWF is responsible for how it is used here.
 
+The analysis routines also have a small test that needs only NumPy and
+netCDF4. Run `make -C "$REG" check-analysis` to test the fitted heights,
+half-hour aggregation and the feedback-off comparison between output times.
+This check runs in CI without accessing London data.
+
 ## First 30 minutes
 
 ```bash

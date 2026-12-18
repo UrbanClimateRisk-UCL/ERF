@@ -82,6 +82,9 @@ jobs:
             grep -F 'SUEWS requires a double precision CPU build' "$RUNNER_TEMP/config.log"
           done
 
+      - name: Check regional aggregation and passive forcing
+        run: make -C Exec/RegTests/SUEWS_London check-analysis
+
       - name: Build ERF with parallel NetCDF and SUEWS
         run: |
           export NETCDF_DIR="$CONDA_PREFIX"

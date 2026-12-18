@@ -25,10 +25,13 @@ SELECT = --variant "$(VARIANT)" --feedback "$(FEEDBACK)" --minutes "$(MINUTES)"
 PROFILE = $(SELECT) --radiation "$(RADIATION)"
 
 .NOTPARALLEL:
-.PHONY: help paths analyses wps weather site-data tower sites coeff setup run verify product replay controls perturb
+.PHONY: help check-analysis paths analyses wps weather site-data tower sites coeff setup run verify product replay controls perturb
 
 help:
 	@echo 'Read README.md. Use an absolute WORK directory and an external ERF executable.'
+
+check-analysis:
+	$(PYTHON) check_analysis.py
 
 paths:
 	@test -n "$(WORK)" && test "$(WORK)" = "$(abspath $(WORK))" && test "$(WORK)" != / || \
