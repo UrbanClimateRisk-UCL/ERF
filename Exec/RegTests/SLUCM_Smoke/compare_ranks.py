@@ -35,6 +35,9 @@ def samples(rundir: str, pattern: str, rx: str) -> dict[int, str]:
     return out
 
 
+SENTINELS = (-9999.0, -999.0)
+
+
 def compare(fa: str, fb: str, rtol: float, undefined: float) -> tuple[list[str], int, int, float]:
     fails, n_exact, n_vars, worst = [], 0, 0, 0.0
     with Dataset(fa) as a, Dataset(fb) as b:
@@ -51,9 +54,19 @@ def compare(fa: str, fb: str, rtol: float, undefined: float) -> tuple[list[str],
             if xa.size == 0 or name in ("Times", "time"):
                 continue
             n_vars += 1
-            und_a, und_b = np.abs(xa) >= undefined, np.abs(xb) >= undefined
+            # Sentinels: Noah-MP's -9999 (land files), the 2-D writer's -999
+            # (plotfiles) and any |value| >= --undefined. They are compared as a
+            # pattern and kept out of the magnitude, so a field defined only on
+            # urban cells is judged against its urban values, not against 9999.
+            und_a = (np.abs(xa) >= undefined) | np.isin(xa, SENTINELS)
+            und_b = (np.abs(xb) >= undefined) | np.isin(xb, SENTINELS)
             if np.any(und_a != und_b):
                 fails.append(f"{fa}: {name} undefined-sentinel pattern differs")
+                continue
+            # A cell finite in one run and NaN/Inf in the other is a failure,
+            # not a cell to leave out of the comparison.
+            if np.any((np.isfinite(xa) != np.isfinite(xb)) & ~und_a):
+                fails.append(f"{fa}: {name} finite in one run, non-finite in the other")
                 continue
             ok = ~und_a & np.isfinite(xa) & np.isfinite(xb)
             if not np.any(ok):

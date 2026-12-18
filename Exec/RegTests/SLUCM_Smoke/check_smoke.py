@@ -583,7 +583,7 @@ def check_nbs(work: str, su_by_step: dict, last_u: str, mask, failures: list[str
             print(f"  plt2d {pname}: max rel |plot - land| on urban cells {err:.3g}; "
                   f"rural range {rural.min():.4g} .. {rural.max():.4g}")
             # the land file is NF90_FLOAT, the plotfile double: compare at float precision
-            if err > 1.0e-6:
+            if not err <= 1.0e-6:   # NaN-safe: a NaN error must fail
                 failures.append(f"plt2d {pname} differs from land {lname} on urban cells (rel {err:g})")
             # the 2-D writer maps Noah-MP's undefined sentinel to -999
             if not np.all(rural == -999.0):
