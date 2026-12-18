@@ -25,6 +25,67 @@ static std::string replace(std::string text, const std::string &from, const std:
     return text.replace(text.find(from), from.size(), to);
 }
 
+// Resolve the full handle list before any column can advance. A physical
+// failure in the middle must match a scalar loop stopped at that index.
+static void batch_test()
+{
+    char err[512] = {};
+    void* handles[3]{};
+    void* control[3]{};
+    for (int i = 0; i < 3; ++i) {
+        handles[i] = erf_suews_create("two.yml", i%2 + 1, 300, err, sizeof err);
+        control[i] = erf_suews_create("two.yml", i%2 + 1, 300, err, sizeof err);
+        assert(handles[i] && control[i]);
+    }
+    size_t failed = 0;
+    ErfSuewsForcing in[3]{};
+    ErfSuewsFlux out[3]{};
+    assert(!erf_suews_step_batch(0, nullptr, nullptr, nullptr, &failed, err, sizeof err));
+    assert(!failed && !*err);
+    assert(erf_suews_step_batch(3, handles, in, out, nullptr, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(3, nullptr, in, out, &failed, err, sizeof err) && failed == 3);
+    assert(erf_suews_step_batch(3, handles, nullptr, out, &failed, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(3, handles, in, nullptr, &failed, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(size_t(-1), handles, in, out, &failed, err, sizeof err) && *err);
+    auto step = [&]() { return erf_suews_step_batch(3, handles, in, out, &failed, err, sizeof err); };
+    for (int n = 1; n <= 4; ++n) {
+        for (int i = 0; i < 3; ++i) {
+            in[i] = {2012, 10, 12, 5*n, 2.+i, 70., 8.+i, 1013., n==2 ? 0.1*i : 0., 320., 330.};
+        }
+        if (n == 1) {
+            auto last = handles[2];
+            handles[2] = handles[0];
+            assert(step() && failed == 2 && *err);
+            handles[2] = nullptr;
+            assert(step() && failed == 2 && *err);
+            handles[2] = last;
+        }
+        if (n == 3) {
+            in[1].rh_pct = -1;
+            out[1].qh = out[2].qh = -12345;
+            assert(step() && failed == 1 && *err);
+            assert(out[1].qh == -12345 && out[2].qh == -12345);
+            in[1].rh_pct = 70.;
+            assert(!erf_suews_step_batch(2, handles+1, in+1, out+1, &failed, err, sizeof err));
+            assert(failed == 2 && !*err);
+        } else {
+            assert(!step() && failed == 3 && !*err);
+        }
+        for (int i = 0; i < 3; ++i) {
+            ErfSuewsFlux ref{};
+            assert(!erf_suews_step(control[i], &in[i], &ref, err, sizeof err));
+            static_assert(sizeof ref == 14*sizeof(double));
+            assert(!std::memcmp(out+i, &ref, sizeof ref));
+            assert(!erf_suews_save(handles[i], "batch.json", err, sizeof err));
+            assert(!erf_suews_save(control[i], "scalar.json", err, sizeof err));
+            assert(read("batch.json") == read("scalar.json"));
+        }
+    }
+    for (auto h : handles) { erf_suews_destroy(h); }
+    for (auto h : control) { erf_suews_destroy(h); }
+    std::cout << "PASS batch and scalar results, state and partial failure\n";
+}
+
 int main()
 {
     char err[512] = {};
@@ -52,6 +113,7 @@ int main()
     std::ofstream("two.yml") << doc << replace(replace(site, "gridiv: 1", "gridiv: 2"),
                                                 "z0m_in:\n      value: 1.9",
                                                 "z0m_in:\n      value: 2.1");
+    batch_test();
     void *ctx = erf_suews_create("two.yml", 2, 300, err, sizeof err);
     assert(ctx && !*err);
     assert(erf_suews_abi_version() == ERF_SUEWS_ABI);

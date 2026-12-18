@@ -132,6 +132,22 @@ Kernel warnings, missing required outputs and bridge errors fail the step.
 A rejected step leaves the state and output unchanged. Recreate a handle
 after an internal panic. Native process faults cannot be recovered by Rust.
 
+The optional ABI 1 extension `erf_suews_step_batch` takes parallel arrays
+of handles, forcing records and output records. Use the matching header
+and library from one installation. A consumer built with an older header
+uses `erf_suews_step` once per column. With `ERF_SUEWS_HAS_BATCH` the
+consumer dispatches the list once per rank and exchange. The same worker
+processes distinct handles in order and the native state stays on the host.
+
+Pass a separate writable `size_t` for the error index. An empty batch
+succeeds and may use null arrays. A missing, stale or duplicate handle is
+rejected before any state advances. If a step fails, the successful prefix
+has advanced and the failing and later rows are untouched. The index is
+zero-based or equals the count for success or a non-column failure.
+ERF aborts on an error and reports the affected cell where available.
+Never replay the full batch after a partial update. Restore a consistent
+checkpoint first.
+
 Save each column to its own file and restore it into a newly created matching
 handle. The versioned JSON includes the native schema-5 checkpoint (all 13
 state members and elapsed timer), last interval end, source revision, grid

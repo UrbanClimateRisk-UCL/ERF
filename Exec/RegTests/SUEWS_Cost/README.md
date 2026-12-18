@@ -19,9 +19,26 @@ to independent handles. The first five exchanges warm up the library. The
 median of the next 31 excludes initialisation and forcing preparation.
 `copy_pair_us` is a separate median of 101 synchronised transfers of contiguous
 forcing and flux arrays after four warm-ups. It excludes packing, MPI and
-device kernels. The atmospheric coupling runs on CPUs.
+device kernels. ERF's [CUDA path](../SUEWS/README.md#nvidia-gpu-execution)
+uses its own staging records, so these times are only a transfer control.
 
 On an AMD EPYC 9454 with an NVIDIA A100 80 GB PCIe, 1, 16, 64 and 256
 columns took 85.9, 1,354, 5,276 and 21,777 μs per batch. The corresponding
 payload transfer pairs took 13.0, 13.5, 14.5 and 20.8 μs. These are
 measurements from a single installation. No wall-time threshold is imposed.
+
+## Compare host dispatch
+
+With the batch extension installed, run the following from the ERF root.
+
+```sh
+make -C "$case_dir" SUEWS_ROOT="$prefix" dispatch
+"$case_dir/dispatch" "$site"
+```
+
+The two paths have independent handles and alternate which one runs first.
+Each advances 36 steps including a rain pulse. The test compares all 14
+outputs bit for bit after each step. It reports the two median times in
+microseconds and the median of the 31 paired scalar-to-batch ratios after
+five warm-ups. The host worker still runs one column at a time. This
+measures library dispatch without any device work.

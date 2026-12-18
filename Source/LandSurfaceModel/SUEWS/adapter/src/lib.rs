@@ -7,6 +7,7 @@ use column::{Column, Flux, Forcing};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::mem::{size_of, MaybeUninit};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::ptr;
@@ -167,6 +168,83 @@ unsafe extern "C" fn erf_suews_step(
             let flux = with_column(ctx, |c| c.step(row))?;
             output.write(flux);
             Ok(0)
+        })
+    }
+}
+
+// Resolve every token before issuing one work item to the stack-sized
+// thread. A batch changes the dispatch granularity, never the physics or
+// the concurrency of the Fortran calls. The successful prefix is committed.
+#[no_mangle]
+unsafe extern "C" fn erf_suews_step_batch(
+    count: usize,
+    handles: *const Handle,
+    input: *const Forcing,
+    output: *mut Flux,
+    failed: *mut usize,
+    err: *mut c_char,
+    cap: usize,
+) -> c_int {
+    // SAFETY: the caller supplies three disjoint contiguous arrays of count
+    // entries and writable, non-overlapping failed and error storage.
+    unsafe {
+        boundary(err, cap, 1, || {
+            if failed.is_null() || !failed.is_aligned() {
+                return Err("missing or misaligned batch error index".into());
+            }
+            failed.write(count);
+            if count == 0 {
+                return Ok(0);
+            }
+            let width = size_of::<Flux>()
+                .max(size_of::<Forcing>())
+                .max(size_of::<Handle>());
+            if count > isize::MAX as usize / width
+                || handles.is_null()
+                || input.is_null()
+                || output.is_null()
+                || !handles.is_aligned()
+                || !input.is_aligned()
+                || !output.is_aligned()
+            {
+                return Err("invalid SUEWS batch size or array".into());
+            }
+            let index = &mut *failed;
+            let mut columns = Vec::with_capacity(count);
+            {
+                let registry = COLUMNS.lock().map_err(|_| "registry poisoned")?;
+                let mut seen = std::collections::HashSet::with_capacity(count);
+                for (i, &handle) in std::slice::from_raw_parts(handles, count)
+                    .iter()
+                    .enumerate()
+                {
+                    let id = handle as usize;
+                    *index = i;
+                    if !seen.insert(id) {
+                        return Err("duplicate SUEWS handle in batch".into());
+                    }
+                    columns.push(
+                        registry
+                            .live
+                            .get(&id)
+                            .cloned()
+                            .ok_or("unknown or destroyed SUEWS handle")?,
+                    );
+                }
+            }
+            let rows = std::slice::from_raw_parts(input, count);
+            // Callers may pass uninitialised output storage.
+            let fluxes = std::slice::from_raw_parts_mut(output.cast::<MaybeUninit<Flux>>(), count);
+            *index = count;
+            worker(move || {
+                for (i, column) in columns.iter().enumerate() {
+                    *index = i;
+                    let mut c = column.lock().map_err(|_| "column poisoned, recreate it")?;
+                    fluxes[i].write(c.step(rows[i])?);
+                }
+                *index = count;
+                Ok(0)
+            })
         })
     }
 }
