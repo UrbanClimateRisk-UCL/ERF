@@ -169,7 +169,7 @@ if(SUEWS_ROOT)
 endif()
 option(ERF_ENABLE_SUEWS "Enable the external SUEWS land surface model" ${_erf_suews_default})
 
-# Reject unsupported hosts before probing a GPU toolchain or building AMReX.
+# Reject unsupported hosts before enable_language(CUDA) and AMReX configuration.
 if(ERF_ENABLE_SUEWS AND
    (NOT ERF_PRECISION STREQUAL "DOUBLE" OR ERF_ENABLE_CUDA OR ERF_ENABLE_HIP OR ERF_ENABLE_SYCL))
   message(FATAL_ERROR "SUEWS requires a double precision CPU build")

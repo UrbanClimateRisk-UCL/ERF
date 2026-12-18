@@ -62,12 +62,14 @@ jobs:
       - name: Check unsupported configurations in both build systems
         run: |
           for setting in ERF_PRECISION=SINGLE ERF_ENABLE_CUDA=ON ERF_ENABLE_HIP=ON ERF_ENABLE_SYCL=ON; do
-            if cmake -S . -B "$RUNNER_TEMP/reject-${setting%%=*}" -DERF_ENABLE_SUEWS=ON \
+            build="$RUNNER_TEMP/reject-${setting%%=*}"
+            if cmake -S . -B "$build" -DERF_ENABLE_SUEWS=ON \
                 -DSUEWS_ROOT="$RUNNER_TEMP/prefix" "-D$setting" > "$RUNNER_TEMP/config.log" 2>&1; then
               echo "Unexpected success for $setting"
               exit 1
             fi
             grep -F 'SUEWS requires a double precision CPU build' "$RUNNER_TEMP/config.log"
+            test ! -d "$build/Submodules/AMReX"
           done
           # Isolate the ERF checks from AMReX probes for installed GPU tools.
           for setting in PRECISION=FLOAT USE_CUDA=TRUE USE_HIP=TRUE USE_SYCL=TRUE; do
