@@ -1,6 +1,10 @@
 CEXE_headers += ERF_LandSurface.H
 
-ifneq ($(strip $(SUEWS_ROOT)),)
+USE_SUEWS ?= $(if $(strip $(SUEWS_ROOT)),TRUE,FALSE)
+ifeq ($(USE_SUEWS),TRUE)
+  ifeq ($(strip $(SUEWS_ROOT)),)
+    $(error Set SUEWS_ROOT to the installed SUEWS adapter prefix)
+  endif
   USERSuffix := $(USERSuffix).SUEWS
   ERF_SUEWS_DIR = $(ERF_LSM_DIR)/SUEWS
   include $(ERF_SUEWS_DIR)/Make.package

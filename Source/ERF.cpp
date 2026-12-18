@@ -2482,7 +2482,7 @@ ERF::ReadParameters ()
         lsm.SetModel<SuewsSurface>();
         Print() << "SUEWS external land surface model\n";
 #else
-        Abort("Rebuild ERF with SUEWS_ROOT to select SUEWS");
+        Abort("Rebuild ERF with SUEWS_ROOT and enable SUEWS (ERF_ENABLE_SUEWS or USE_SUEWS)");
 #endif
     } else if (solverChoice.lsm_type == LandSurfaceType::OceanSurf) {
         lsm.SetModel<OceanSurf>();

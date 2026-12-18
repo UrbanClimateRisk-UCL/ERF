@@ -193,16 +193,12 @@ function(build_erf_lib erf_lib_name)
     target_compile_definitions(${erf_lib_name} PUBLIC ERF_USE_NETCDF)
   endif()
 
-  if(SUEWS_ROOT)
-    if(NOT EXISTS "${SUEWS_ROOT}/include/erf_suews.h" OR
-       NOT EXISTS "${SUEWS_ROOT}/lib/liberf_suews.so")
-      message(FATAL_ERROR "SUEWS_ROOT must contain include/erf_suews.h and lib/liberf_suews.so")
-    endif()
+  ########################## SUEWS ###################################
+  if(ERF_ENABLE_SUEWS)
     target_compile_definitions(${erf_lib_name} PUBLIC ERF_USE_SUEWS)
-    target_include_directories(${erf_lib_name} PRIVATE
-      "${SRC_DIR}/LandSurfaceModel/SUEWS" "${SUEWS_ROOT}/include")
+    target_include_directories(${erf_lib_name} PRIVATE "${SRC_DIR}/LandSurfaceModel/SUEWS")
     target_sources(${erf_lib_name} PRIVATE ${SRC_DIR}/LandSurfaceModel/SUEWS/ERF_SUEWS.cpp)
-    target_link_libraries(${erf_lib_name} PUBLIC "${SUEWS_ROOT}/lib/liberf_suews.so")
+    target_link_libraries(${erf_lib_name} PRIVATE SUEWS::Adapter)
   endif()
 
   ########################## NOAHMP ##################################

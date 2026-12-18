@@ -12,7 +12,7 @@ import subprocess
 import yaml
 
 HERE = Path(__file__).resolve().parent
-PIN = "96351d9672e7ab38eeaa510fd7e1b98d3b8da52c"
+PIN = (Path(__file__).resolve().parents[3] / "Source/LandSurfaceModel/SUEWS/adapter/SUEWS_REVISION").read_text().strip()
 COLS = [(i, j) for j in range(4) for i in range(4)]
 NAMES = ("interval step i j year doy hour minute wind rh tair hpa rain sw lw "
          "qh qe evap ustar tsurf albedo heat water rt rv cumulative qn qf qs "

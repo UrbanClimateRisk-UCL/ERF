@@ -1,5 +1,8 @@
 # Linux shared library. SUEWS_ROOT must be a dedicated, clean source checkout.
-override PIN := 96351d9672e7ab38eeaa510fd7e1b98d3b8da52c
+override PIN := $(strip $(shell cat SUEWS_REVISION))
+ifeq ($(PIN),)
+  $(error Missing SUEWS_REVISION)
+endif
 ROOT := $(realpath $(SUEWS_ROOT))
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 export CARGO_TARGET_DIR
