@@ -243,6 +243,7 @@ for v in mapped interior_mean; do
         RUN="$WORK/live/$v-true"
 done
 python "$REG/contrast.py" "$WORK/live"
+make -C "$REG" replay RUN="$WORK/live/mapped-true" MINUTES=11520
 ```
 
 RRTMGP solves at the start of each 300 s interval, using ERF cloud water,
@@ -252,6 +253,56 @@ surface initialisation uses 289.42 K and broadband albedo 0.15. Compare
 mapped and uniform surfaces **within** a radiation configuration. Switching
 from prescribed radiation to RRTMGP changes atmospheric heating as well as
 the incident radiation seen by the surface.
+
+## Reference results for the eight-day run
+
+The area mean conceals much of the local change in sensible heat. With
+tower radiation, the mapped surface raised mean QH by 1.41 W m⁻² across
+the 448 interior cells. The root mean square (RMS) difference was
+23.85 W m⁻². With feedback disabled, the two land maps still produced
+an RMS difference of 23.68 W m⁻² in QH, while the atmospheric fields
+agreed at all saved times.
+
+The table compares mapped minus `interior_mean` with feedback enabled.
+It covers 336 half-hours after spin-up. Each flux is the mean of six
+five-minute exchanges ending at the stated time. Temperatures are
+instantaneous at heights above ground. The RMS pools area-weighted
+squared differences over space and time.
+
+| Quantity | Tower radiation | RRTMGP |
+| --- | ---: | ---: |
+| Mean QH difference (W m⁻²) | +1.41 | +1.65 |
+| RMS QH difference (W m⁻²) | 23.85 | 26.94 |
+| RMS QE difference (W m⁻²) | 21.78 | 29.26 |
+| RMS temperature difference at 80 m (K) | 0.129 | 0.129 |
+| RMS temperature difference at 500 m (K) | 0.062 | 0.066 |
+| RMS temperature difference at 1,000 m (K) | 0.061 | 0.062 |
+
+Read both `contrast.py` products after running the two examples above.
+
+```bash
+python - "$WORK/full" "$WORK/live" <<'PY'
+from pathlib import Path
+import csv, math, sys
+
+for run in map(Path, sys.argv[1:]):
+    with (run / "mapped_vs_interior_mean_coupled.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    for field in ("suews_qh", "suews_qe", "T80_K", "T500_K", "T1000_K"):
+        x = [r for r in rows if r["name"] == field]
+        assert [int(r["minutes"]) for r in x] == list(range(1470, 11521, 30))
+        mean = sum(float(r["delta"]) for r in x) / len(x)
+        rms = math.sqrt(sum(float(r["rms"])**2 for r in x) / len(x))
+        print(run.name, field, f"{mean:+.4f}", f"{rms:.4f}")
+PY
+```
+
+The tower comparison asks a separate question. At UK-KCL, the mapped
+run overestimated QH by 38.08 W m⁻² with tower radiation and 59.80 W m⁻²
+with RRTMGP across 327 accepted half-hours. The corresponding RMSEs
+were 64.54 and 96.40 W m⁻². Compare these values with the QH rows in
+each mapped run's `replay/metrics.csv` file. The change between radiation
+configurations includes the response of the atmosphere.
 
 ## Interpretation and provenance
 
