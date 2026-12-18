@@ -7,6 +7,7 @@
 #include <AMReX_ParmParse.H>
 
 #include <algorithm>
+#include <string_view>
 
 #include "ERF_IndexDefines.H"
 
@@ -94,38 +95,13 @@ bool is_noahmp_active (const SolverChoice& solver_choice) noexcept
 #endif
 }
 
-bool is_land_surface_provider_field (DiagnosticID id) noexcept
+bool is_land_surface_provider_field (const DiagnosticDescriptor& descriptor) noexcept
 {
-    switch (id) {
-    case DiagnosticID::LandSurfaceTsfC:
-    case DiagnosticID::LandSurfaceEmissivity:
-    case DiagnosticID::LandSurfaceAlbDirVis:
-    case DiagnosticID::LandSurfaceAlbDirNir:
-    case DiagnosticID::LandSurfaceAlbDifVis:
-    case DiagnosticID::LandSurfaceAlbDifNir:
-    case DiagnosticID::LandSurfaceCosZenith:
-    case DiagnosticID::LandSurfaceSwFluxDn:
-    case DiagnosticID::LandSurfaceSwFluxDnDirVis:
-    case DiagnosticID::LandSurfaceSwFluxDnDirNir:
-    case DiagnosticID::LandSurfaceSwFluxDnDifVis:
-    case DiagnosticID::LandSurfaceSwFluxDnDifNir:
-    case DiagnosticID::LandSurfaceLwFluxDn:
-    case DiagnosticID::LandSurfaceGrdflx:
-    case DiagnosticID::LandSurfaceFira:
-    case DiagnosticID::LandSurfaceSav:
-    case DiagnosticID::LandSurfaceSag:
-    case DiagnosticID::LandSurfaceAlbedo:
-    case DiagnosticID::LandSurfaceSfcrunoff:
-    case DiagnosticID::LandSurfaceUdrunoff:
-    case DiagnosticID::NoahmpTemperature2mVegetated:
-    case DiagnosticID::NoahmpTemperature2mBare:
-    case DiagnosticID::NoahmpWaterVaporMixingRatio2mVegetated:
-    case DiagnosticID::NoahmpWaterVaporMixingRatio2mBare:
-    case DiagnosticID::NoahmpVegetationFraction:
-        return true;
-    default:
-        return false;
-    }
+    // The unified 2-m bundle has its own Noah-MP / SurfaceLayer selection.
+    return descriptor.category == DiagnosticCategory::LandSurface &&
+           descriptor.id != DiagnosticID::Temperature2m &&
+           descriptor.id != DiagnosticID::WaterVaporMixingRatio2m &&
+           descriptor.id != DiagnosticID::NearSurfaceDiagnosticSource;
 }
 
 bool active_lsm_contains (const amrex::Vector<std::string>& active_lsm_names,
@@ -160,11 +136,19 @@ available_diagnostic_names (const SolverChoice& solver_choice,
     const bool has_moisture = solver_choice.moisture_type != MoistureType::None;
 
     for (const auto& descriptor : diagnostic_catalog()) {
-        if (is_land_surface_provider_field(descriptor.id) &&
-            ((!active_lsm_names.empty() &&
-              !active_lsm_contains(active_lsm_names, descriptor.name)) ||
-             (active_lsm_names.empty() && !has_noahmp))) {
-            continue;
+        if (is_land_surface_provider_field(descriptor)) {
+            // Only Noah-MP has a fallback inventory. SUEWS exchange fields
+            // require both the selected scheme and an explicit provider name.
+            const bool available = active_lsm_names.empty()
+                ? has_noahmp
+                : active_lsm_contains(active_lsm_names, descriptor.name);
+            if (!available) {
+                continue;
+            }
+            if (std::string_view(descriptor.name).rfind("suews_", 0) == 0 &&
+                solver_choice.lsm_type != LandSurfaceType::SUEWS) {
+                continue;
+            }
         }
         if (descriptor.id == DiagnosticID::Temperature2m && !(has_noahmp || has_surface_layer)) {
             continue;

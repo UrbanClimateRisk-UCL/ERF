@@ -15,6 +15,15 @@
 // to understand when NetCDF support is enabled or disabled.
 
 #ifdef ERF_USE_NETCDF
+namespace plotfile2d {
+struct Plotfile2DOutputDescriptor;
+
+struct NetCDFMetadata {
+    const amrex::Vector<Plotfile2DOutputDescriptor>& fields;
+    std::string time_units;
+};
+} // namespace plotfile2d
+
 void
 writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                  const amrex::Vector<const amrex::MultiFab*> &plotMF,
@@ -27,7 +36,8 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                  const double& time,
                  const double& start_bdy_time,
                  const SolverChoice& solverChoice,
-                 const amrex::Vector<amrex::Real>& zlevels_stag);
+                 const amrex::Vector<amrex::Real>& zlevels_stag,
+                 const plotfile2d::NetCDFMetadata* metadata = nullptr);
 #endif
 
 #endif

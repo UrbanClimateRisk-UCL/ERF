@@ -3,6 +3,7 @@
 #include <ERF_EpochTime.H>
 #include <ERF_MicrophysicsUtils.H>
 #include <AMReX_Print.H>
+#include <AMReX_VisMF.H>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -12,7 +13,23 @@
 using namespace amrex;
 
 namespace {
+static_assert(ERF_SUEWS_ABI == 1, "Update the ERF consumer before using another SUEWS ABI");
 constexpr int interval = 300;
+// The first block follows the public SUEWS_EXCHANGE payload. The diagnostic
+// stream and the optional text trace use the same values, in native units.
+constexpr const char* exchange_names[] = {
+    "suews_wind_ms", "suews_rh_pct", "suews_tair_c", "suews_pressure_hpa",
+    "suews_rain_mm", "sw_flux_dn", "lw_flux_dn",
+    "suews_qh", "suews_qe", "suews_evap_mm", "suews_ustar", "suews_tsurf_c", "albedo",
+    "suews_heat_added", "suews_water_added", "suews_rho_theta", "suews_rho_qv",
+    "suews_cumulative", "suews_qn", "suews_qf", "suews_qs", "suews_runoff_mm",
+    "suews_sw_up", "suews_lw_up",
+    "suews_exchange_time", "suews_grid_id", "suews_height", "suews_feedback",
+    "suews_qh_applied", "suews_z0m", "suews_zdm", "t_sfc"
+};
+constexpr int n_exchange = std::size(exchange_names);
+constexpr int trace_size = 24;
+constexpr int restart_version = 3;
 constexpr double minimum_wind = 0.01; // Lower bound of the SuPy forcing registry
 constexpr double emissivity = 0.98; // ERF_Radiation default for absent sfc_emis
 constexpr double stefan_boltzmann = 5.670374419e-8;
@@ -40,6 +57,17 @@ const std::array<std::string, SuewsSurface::Count> SuewsSurface::names = {
     "suews_lw_sum", "suews_rain_base", "suews_qh", "suews_evap_mm",
     "suews_ustar", "suews_heat_added", "suews_water_added"
 };
+
+SuewsSurface::SuewsSurface ()
+{
+    completed.names.assign(std::begin(exchange_names), std::end(exchange_names));
+}
+
+std::optional<AppliedLandFluxes> SuewsSurface::Lsm_Applied_Fluxes () const
+{
+    if (!applied) { return AppliedLandFluxes{}; }
+    return AppliedLandFluxes{&applied_theta, &applied_vapour};
+}
 
 int SuewsSurface::Lsm_DataIndex (std::string name)
 {
@@ -140,7 +168,6 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
             "requires one level with horizontal periodicity only");
     dz = geom.CellSize(2);
     ParmParse pp("erf.suews");
-    double height;
     pp.get("height", height);
     require(height > 0 && std::abs(height - dz/2) < 1.e-8,
             "YAML forcing height must match the bottom cell centre (dz/2)");
@@ -158,6 +185,10 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
         field.define(ba, cons.DistributionMap(), 1, 0);
         field.setVal(0);
     }
+    completed.values.define(ba, cons.DistributionMap(), n_exchange + 2, 0);
+    completed.values.setVal(-999);
+    applied_theta = MultiFab(completed.values, make_alias, n_exchange, 1);
+    applied_vapour = MultiFab(completed.values, make_alias, n_exchange + 1, 1);
     drag.define(ba, cons.DistributionMap(), 2, IntVect(1,1,0));
     if (radiation) {
         Real t, a;
@@ -203,7 +234,8 @@ void SuewsSurface::Advance_With_State (const int&, MultiFab& cons, MultiFab& u, 
                                     : !rain.rain.accum,
             "exactly one precipitation source is required");
 
-    if (feedback && steps >= stride) { apply_fluxes(cons, u, v); }
+    applied = feedback && steps >= stride;
+    if (applied) { apply_fluxes(cons, u, v); }
     if (radiation) {
         MultiFab::Add(fields[SumSW], fields[SW], 0, 0, 1, 0);
         MultiFab::Add(fields[SumLW], fields[LW], 0, 0, 1, 0);
@@ -222,6 +254,8 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
         const auto qh = fields[QH].const_array(mfi);
         const auto evap = fields[Evap].const_array(mfi);
         const auto us = fields[Ustar].const_array(mfi);
+        const auto applied_rt = applied_theta.array(mfi);
+        const auto applied_rv = applied_vapour.array(mfi);
         const auto heat = fields[HeatAdded].array(mfi);
         const auto water = fields[WaterAdded].array(mfi);
         LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
@@ -238,6 +272,10 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
             // Measure the actual conserved-state increments, including rounding.
             heat(i,j,k) += (rt - old_rt) * dz * cp * exner;
             water(i,j,k) += (rv - old_rv) * dz;
+            // ERF reports conservative fluxes from the step just taken,
+            // before the next exchange can replace the held QH and Evap.
+            applied_rt(i,j,k) = (rt - old_rt) * dz / dt;
+            applied_rv(i,j,k) = (rv - old_rv) * dz / dt;
 
             const Real speed = 0.5 * std::hypot(x(i,j,k) + x(i+1,j,k), y(i,j,k) + y(i,j+1,k));
             d(i,j,k,0) = rho;
@@ -285,6 +323,7 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
         const auto x = u.const_array(mfi);
         const auto y = v.const_array(mfi);
         const auto rain = source.accum ? source.accum->const_array(mfi) : Array4<const Real>{};
+        const auto result = completed.values.array(mfi);
         std::array<Array4<Real>, Count> a;
         for (int f = 0; f < Count; ++f) { a[f] = fields[f].array(mfi); }
         LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
@@ -332,29 +371,38 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
                     out.ustar >= 0 && out.z0m > 0 && out.zdm + out.z0m < dz/2,
                     "invalid surface properties or forcing below roughness height");
 
+            // Snapshot the completed interval before resetting its integrals.
+            // Even when radiation feedback is off the diagnosed radiative
+            // temperature is distinct from the temperature used by RRTMGP.
+            const double emitted = out.lw_up - (1 - emissivity)*in.lw_down;
+            require(emitted > 0, "non-positive emitted longwave");
+            const double skin = std::pow(emitted/(emissivity*stefan_boltzmann), 0.25);
+            const double row[] = {
+                in.wind_ms, in.rh_pct, in.tair_c, in.pressure_hpa,
+                in.rain_mm, in.sw_down, in.lw_down,
+                out.qh, out.qe, out.evap_mm, out.ustar, out.tsurf_c, out.albedo,
+                a[HeatAdded](i,j,k), a[WaterAdded](i,j,k), rt, s(i,j,k,RhoQ1_comp),
+                cumulative, out.qn, out.qf, out.qs, out.runoff_mm, out.sw_up, out.lw_up,
+                double(n)*interval, double(grid_id), height, double(feedback),
+                a[HeatAdded](i,j,k)/interval, out.z0m, out.zdm, skin
+            };
+            static_assert(std::size(row) == n_exchange);
+            for (int c = 0; c < n_exchange; ++c) { result(i,j,k,c) = row[c]; }
+
             if (diagnostics) {
-                AllPrint() << std::setprecision(17) << "SUEWS_EXCHANGE " << n << ' ' << steps
-                           << ' ' << i << ' ' << j << ' ' << in.year << ' ' << in.doy
-                           << ' ' << in.hour << ' ' << in.minute << ' ' << in.wind_ms
-                           << ' ' << in.rh_pct << ' ' << in.tair_c << ' ' << hpa
-                           << ' ' << in.rain_mm << ' ' << in.sw_down << ' ' << in.lw_down
-                           << ' ' << out.qh << ' ' << out.qe << ' ' << out.evap_mm
-                           << ' ' << out.ustar << ' ' << out.tsurf_c << ' ' << out.albedo
-                           << ' ' << a[HeatAdded](i,j,k) << ' ' << a[WaterAdded](i,j,k)
-                           << ' ' << rt << ' ' << s(i,j,k,RhoQ1_comp) << ' ' << cumulative
-                           << ' ' << out.qn << ' ' << out.qf << ' ' << out.qs
-                           << ' ' << out.runoff_mm << ' ' << out.sw_up << ' ' << out.lw_up << "\n";
+                std::ostringstream line;
+                line << std::setprecision(17) << "SUEWS_EXCHANGE " << n << ' ' << steps
+                     << ' ' << i << ' ' << j << ' ' << in.year << ' ' << in.doy
+                     << ' ' << in.hour << ' ' << in.minute;
+                for (int c = 0; c < trace_size; ++c) { line << ' ' << row[c]; }
+                AllPrint() << line.str() << '\n';
             }
             a[RainBase](i,j,k) = cumulative;
             a[QH](i,j,k) = out.qh;
             a[Evap](i,j,k) = out.evap_mm;
             a[Ustar](i,j,k) = out.ustar;
             if (feedback || !radiation) {
-                // OHM Ts is aerodynamic. Recover an effective radiative skin
-                // temperature from total outgoing LW minus reflected LW.
-                const double emitted = out.lw_up - (1 - emissivity)*in.lw_down;
-                require(emitted > 0, "non-positive emitted longwave");
-                a[Tskin](i,j,k) = std::pow(emitted/(emissivity*stefan_boltzmann), 0.25);
+                a[Tskin](i,j,k) = skin;
                 a[Albedo](i,j,k) = out.albedo;
             }
             a[SumSW](i,j,k) = a[SumLW](i,j,k) = 0;
@@ -368,13 +416,17 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
 
 // The adapter verifies the YAML digest, grid, version and native state. Bind
 // that state to this host clock, geometry and coupling mode as well.
-std::string SuewsSurface::restart_header () const
+std::string SuewsSurface::restart_header (int version) const
 {
     std::ostringstream os;
-    os << "ERF_SUEWS_2 " << !prescribed_rain.empty() << ' '
+    os << "ERF_SUEWS_" << version << ' ' << !prescribed_rain.empty() << ' '
        << steps << ' ' << stride << ' ' << epoch << ' '
        << grid_id << ' ' << feedback << ' ' << radiation << ' '
        << std::setprecision(17) << dz << ' ' << cp << ' ' << surface.Domain();
+    if (version >= 3) {
+        for (const auto& name : completed.names) { os << ' ' << name; }
+        os << " applied_rhotheta applied_rhoqv";
+    }
     return os.str();
 }
 
@@ -387,21 +439,32 @@ void SuewsSurface::Write_Lsm_Restart (const std::string& dir) const
         check_call(erf_suews_save(ctx.get(), path.c_str(), error, sizeof error),
                    "save", i, j, error);
     }
+    VisMF::Write(completed.values, dir + "/Exchange");
     ParallelDescriptor::Barrier();
     if (ParallelDescriptor::IOProcessor()) {
         std::ofstream os(dir + "/Header");
-        os << restart_header() << '\n';
+        os << restart_header(restart_version) << '\n' << applied << '\n';
         os.close();
         require(os.good(), "cannot write restart header");
     }
 }
 
-void SuewsSurface::Read_Lsm_Restart (const std::string& dir)
+void SuewsSurface::Read_Lsm_Restart (const std::string& dir, int host_step)
 {
+    require(steps == host_step, "Inconsistent SUEWS and ERF checkpoint clocks");
     std::ifstream is(dir + "/Header");
     std::string header;
-    require(std::getline(is, header) && header == restart_header(),
-            "missing or incompatible restart header");
+    require(bool(std::getline(is, header)), "missing restart header");
+    if (header == restart_header(2)) {
+        // Version 2 has exactly the same prognostic state but no output
+        // snapshot. Leave diagnostics missing until the next update.
+        Print() << "SUEWS legacy restart: no saved exchange diagnostics\n";
+    } else {
+        require(header == restart_header(restart_version), "incompatible restart header");
+        require((is >> applied) && (!applied || (feedback && steps > stride)),
+                "invalid applied-flux status");
+        VisMF::Read(completed.values, dir + "/Exchange");
+    }
     for (const auto& [ij, ctx] : columns) {
         const auto [i,j] = ij;
         const auto path = dir + "/" + column_id(i,j) + ".json";

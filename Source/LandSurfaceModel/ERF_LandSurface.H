@@ -117,7 +117,29 @@ public:
     }
 
     bool
-    Has_Model () const { return !m_lsm_model.empty() && m_lsm_model[0] != nullptr; }
+    Has_Model (int lev = 0) const
+    {
+        return lev >= 0 && lev < int(m_lsm_model.size()) && m_lsm_model[lev] != nullptr;
+    }
+
+    const LandSurfaceExchange*
+    Get_Exchange (int lev) const
+    {
+        return Has_Model(lev) ? m_lsm_model[lev]->Lsm_Exchange() : nullptr;
+    }
+
+    std::optional<AppliedLandFluxes>
+    Get_Applied_Fluxes (int lev) const
+    {
+        return Has_Model(lev) ? m_lsm_model[lev]->Lsm_Applied_Fluxes() : std::nullopt;
+    }
+
+    amrex::Vector<std::string>
+    Get_DiagnosticNames ()
+    {
+        if (const auto* exchange = Get_Exchange(0)) { return exchange->names; }
+        return Get_DataNames();
+    }
 
     amrex::MultiFab*
     Get_Flux_Ptr (const int& lev, const int& varIdx) { return m_lsm_model[lev]->Lsm_Flux_Ptr(varIdx); }
@@ -205,13 +227,17 @@ public:
     Set_LSM_Step (const int& lev, int step) { m_lsm_model[lev]->Set_LSM_Step(step); }
 
     // Full LSM prognostic-state restart I/O (e.g., NoahMP soil/snow/canopy).
-    // Write is const (called from the const WriteCheckpointFile); it only
-    // serializes state, it does not mutate the ERF-side model wrapper.
+    std::string
+    Lsm_Restart_Name (int lev) const { return m_lsm_model[lev]->Lsm_Restart_Name(); }
+
     void
     Write_Lsm_Restart (const int& lev, const std::string& dir) const { m_lsm_model[lev]->Write_Lsm_Restart(dir); }
 
     void
-    Read_Lsm_Restart (const int& lev, const std::string& dir) { m_lsm_model[lev]->Read_Lsm_Restart(dir); }
+    Read_Lsm_Restart (int lev, const std::string& dir, int host_step)
+    {
+        m_lsm_model[lev]->Read_Lsm_Restart(dir, host_step);
+    }
 
     bool
     Is_SLUCM_Active (const int& lev) const

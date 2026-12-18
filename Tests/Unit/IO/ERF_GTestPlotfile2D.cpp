@@ -47,6 +47,55 @@ bool has_name (const amrex::Vector<std::string>& names, const std::string& targe
     return std::find(names.begin(), names.end(), target) != names.end();
 }
 
+// Public exchange quantities in catalog order, excluding the four shared
+// fields already in the catalog. The documentation check covers exact prose.
+struct SuewsField
+{
+    const char* name;
+    const char* units;
+    const char* meaning;
+};
+
+constexpr SuewsField suews_fields[] = {
+    {"suews_exchange_time", "s", "Elapsed time"},
+    {"suews_grid_id", "1", "grid identifier"},
+    {"suews_height", "m", "forcing height"},
+    {"suews_feedback", "1", "feedback"},
+    {"suews_wind_ms", "m/s", "Wind speed"},
+    {"suews_rh_pct", "%", "Relative humidity"},
+    {"suews_tair_c", "degC", "Air temperature"},
+    {"suews_pressure_hpa", "hPa", "Air pressure"},
+    {"suews_rain_mm", "mm", "Rainfall"},
+    {"suews_qh", "W m^-2", "sensible heat flux"},
+    {"suews_qe", "W m^-2", "latent heat flux"},
+    {"suews_evap_mm", "mm", "evaporation"},
+    {"suews_ustar", "m/s", "friction velocity"},
+    {"suews_tsurf_c", "degC", "surface temperature"},
+    {"suews_heat_added", "J m^-2", "Heat added to ERF"},
+    {"suews_water_added", "kg m^-2", "Water added to ERF"},
+    {"suews_rho_theta", "kg K m^-3", "density times potential temperature"},
+    {"suews_rho_qv", "kg m^-3", "water vapour density"},
+    {"suews_cumulative", "mm", "precipitation supplied to SUEWS since model start"},
+    {"suews_qn", "W m^-2", "net all-wave radiation"},
+    {"suews_qf", "W m^-2", "anthropogenic heat flux"},
+    {"suews_qs", "W m^-2", "heat storage flux"},
+    {"suews_runoff_mm", "mm", "runoff generated"},
+    {"suews_sw_up", "W m^-2", "upwelling shortwave"},
+    {"suews_lw_up", "W m^-2", "upwelling longwave"},
+    {"suews_qh_applied", "W m^-2", "sensible heat flux applied to ERF"},
+    {"suews_z0m", "m", "roughness length for momentum"},
+    {"suews_zdm", "m", "zero-plane displacement height"},
+};
+
+amrex::Vector<std::string> suews_exchange_names ()
+{
+    amrex::Vector<std::string> names{"t_sfc", "sw_flux_dn", "lw_flux_dn", "albedo"};
+    for (const auto& field : suews_fields) {
+        names.emplace_back(field.name);
+    }
+    return names;
+}
+
 amrex::Real diagnostic_test_tolerance (amrex::Real expected)
 {
     return amrex::Real(128.0) * std::numeric_limits<amrex::Real>::epsilon() *
@@ -252,7 +301,7 @@ TEST(Plotfile2D, EmptyRequestsReturnEmptyLists)
 // this test catches accidental reordering before it changes output metadata.
 TEST(Plotfile2D, CatalogNamesMatchCanonicalOrder)
 {
-    const amrex::Vector<std::string> expected{
+    amrex::Vector<std::string> expected{
         "z_surf", "landmask", "urb_frac", "mapfac", "lat_m", "lon_m",
         "u_star", "w_star", "t_star", "q_star", "Olen", "pblh",
         "t_surf", "q_surf", "z0", "OLR", "sens_flux", "laten_flux",
@@ -277,8 +326,34 @@ TEST(Plotfile2D, CatalogNamesMatchCanonicalOrder)
         "noahmp_vegetation_fraction", "temperature_2m",
         "water_vapor_mixing_ratio_2m", "near_surface_diagnostic_source"
     };
+    for (const auto& field : suews_fields) {
+        expected.emplace_back(field.name);
+    }
 
     EXPECT_EQ(plotfile2d::diagnostic_names(), expected);
+}
+
+TEST(Plotfile2DCatalog, SuewsExchangeFieldsHaveLandSurfaceMetadata)
+{
+    const auto check_field = [] (const SuewsField& field) {
+        SCOPED_TRACE(field.name);
+        const auto* descriptor = find_diagnostic(field.name);
+        ASSERT_NE(descriptor, nullptr);
+        EXPECT_EQ(descriptor->category, DiagnosticCategory::LandSurface);
+        EXPECT_EQ(descriptor->missing_policy, MissingPolicy::FillMinus999WhenUnavailable);
+        EXPECT_STREQ(descriptor->units, field.units);
+        ASSERT_NE(descriptor->long_name, nullptr);
+        EXPECT_TRUE(contains(descriptor->long_name, field.meaning)) << descriptor->long_name;
+        EXPECT_FALSE(contains(descriptor->long_name, "Noah-MP"));
+    };
+
+    check_field({"t_sfc", "K", "radiative surface temperature"});
+    check_field({"sw_flux_dn", "W m^-2", "Downwelling shortwave"});
+    check_field({"lw_flux_dn", "W m^-2", "Downwelling longwave"});
+    check_field({"albedo", "1", "Broadband surface albedo"});
+    for (const auto& field : suews_fields) {
+        check_field(field);
+    }
 }
 
 // Motivation: Surface precipitation accumulations are part of the canonical 2D
@@ -387,6 +462,7 @@ TEST(Plotfile2DWaterPath, NoPrecipitationSchemesExcludeAccumulations)
 TEST(Plotfile2DWaterPath, LandSurfaceAvailabilityIsSchemeAware)
 {
     SolverChoice dry;
+    dry.lsm_type = LandSurfaceType::None;
     dry.moisture_type = MoistureType::None;
     const auto surface_layer_names = plotfile2d::available_diagnostic_names(dry, true);
     EXPECT_TRUE(has_name(surface_layer_names, "temperature_2m"));
@@ -577,6 +653,7 @@ TEST(Plotfile2D, DynamicSoilDescriptorsFollowConfiguredLayerCount)
 TEST(Plotfile2D, ActiveLandSurfaceInventoryControlsAvailability)
 {
     SolverChoice sc;
+    sc.lsm_type = LandSurfaceType::NOAHMP;
     sc.moisture_type = MoistureType::MoistNoCondensation;
     const amrex::Vector<std::string> active{
         "t_sfc", "smois_1", "tslb_1", "smois_2"
@@ -589,6 +666,71 @@ TEST(Plotfile2D, ActiveLandSurfaceInventoryControlsAvailability)
     EXPECT_TRUE(has_name(available, "tslb_1"));
     EXPECT_TRUE(has_name(available, "smois_2"));
     EXPECT_FALSE(has_name(available, "smois_3"));
+}
+
+// SUEWS supplies its exchange independently of SurfaceLayer and the
+// microphysics precipitation accumulators, including with prescribed rain.
+TEST(Plotfile2DWaterPath, SuewsInventoryAddsOnlyExchangeFieldsInCatalogOrder)
+{
+    SolverChoice sc;
+    sc.lsm_type = LandSurfaceType::None;
+    sc.moisture_type = MoistureType::Kessler_NoRain;
+    sc.moisture_indices = MoistureComponentIndices(RhoQ1_comp, RhoQ2_comp);
+    auto expected = available_diagnostic_names(sc, false);
+
+    sc.lsm_type = LandSurfaceType::SUEWS;
+    const auto exchange = suews_exchange_names();
+    expected.insert(expected.end(), exchange.begin(), exchange.end());
+    auto active = exchange;
+    std::reverse(active.begin(), active.end());
+    const auto available = available_diagnostic_names(sc, false, active);
+    EXPECT_EQ(available, expected);
+    const auto selection = select_requested_plot_variables(active, available);
+    EXPECT_EQ(selection.accepted, exchange);
+    EXPECT_TRUE(selection.unavailable.empty());
+}
+
+TEST(Plotfile2DWaterPath, SuewsRequiresAnExactInventoryEntry)
+{
+    SolverChoice sc;
+    sc.lsm_type = LandSurfaceType::SUEWS;
+    sc.moisture_type = MoistureType::Kessler_NoRain;
+    const auto exchange = suews_exchange_names();
+    const auto empty = available_diagnostic_names(sc, false);
+    EXPECT_TRUE(select_requested_plot_variables(exchange, empty).accepted.empty());
+
+    const auto partial = available_diagnostic_names(sc, false, {"suews_qh_applied", "albedo"});
+    const amrex::Vector<std::string> expected{"albedo", "suews_qh_applied"};
+    EXPECT_EQ(select_requested_plot_variables(exchange, partial).accepted, expected);
+}
+
+// Neither the Noah-MP fallback nor a stale inventory from a different
+// provider may expose fields belonging exclusively to SUEWS.
+TEST(Plotfile2DWaterPath, OtherSchemesExcludeSuewsFields)
+{
+    const auto exchange = suews_exchange_names();
+    const amrex::Vector<std::string> shared{"t_sfc", "sw_flux_dn", "lw_flux_dn", "albedo"};
+    for (const auto scheme : {LandSurfaceType::None, LandSurfaceType::SLM, LandSurfaceType::MM5,
+                              LandSurfaceType::OceanSurf, LandSurfaceType::NOAHMP}) {
+        SCOPED_TRACE(static_cast<int>(scheme));
+        SolverChoice sc;
+        sc.lsm_type = scheme;
+        sc.moisture_type = MoistureType::MoistNoCondensation;
+        const auto stale = available_diagnostic_names(sc, true, exchange);
+        EXPECT_EQ(select_requested_plot_variables(exchange, stale).accepted, shared);
+
+        const auto fallback = available_diagnostic_names(sc, false);
+        const auto selection = select_requested_plot_variables(exchange, fallback);
+#ifdef ERF_USE_NOAHMP
+        if (scheme == LandSurfaceType::NOAHMP) {
+            EXPECT_EQ(selection.accepted, shared);
+            EXPECT_TRUE(has_name(fallback, "noahmp_vegetation_fraction"));
+            EXPECT_TRUE(has_name(fallback, "sfc_emis"));
+            continue;
+        }
+#endif
+        EXPECT_TRUE(selection.accepted.empty());
+    }
 }
 
 // Motivation: The native Noah-MP bundle is area-weighted by vegetation
@@ -2883,6 +3025,7 @@ TEST(Plotfile2DMetadata, CategoryStringsMatchPublicMetadataSchema)
     EXPECT_STREQ(diagnostic_category_to_string(DiagnosticCategory::SurfaceState), "SurfaceState");
     EXPECT_STREQ(diagnostic_category_to_string(DiagnosticCategory::Precipitation), "Precipitation");
     EXPECT_STREQ(diagnostic_category_to_string(DiagnosticCategory::ColumnIntegral), "ColumnIntegral");
+    EXPECT_STREQ(diagnostic_category_to_string(DiagnosticCategory::LandSurface), "LandSurface");
     EXPECT_STREQ(diagnostic_category_to_string(DiagnosticCategory::SampledLevel), "SampledLevel");
 }
 

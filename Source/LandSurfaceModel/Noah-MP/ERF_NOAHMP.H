@@ -218,11 +218,13 @@ public:
 
     // Write/read the full NoahMP prognostic state to/from a NetCDF restart dir so a
     // restart reproduces a cold-start trajectory bitwise (#3255). ERF_NOAHMP_IO.cpp.
+    std::string Lsm_Restart_Name () const override { return "noahmp_restart"; }
+
     void
     Write_Lsm_Restart (const std::string& dir) const override;
 
     void
-    Read_Lsm_Restart (const std::string& dir) override;
+    Read_Lsm_Restart (const std::string& dir, int host_step) override;
 
     bool
     Is_SLUCM_Active () const override { return m_sf_urban_physics > 0; }

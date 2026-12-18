@@ -13,7 +13,9 @@ Python with PyYAML for verification, and the
 for [unmodified SUEWS](https://github.com/UMEP-dev/SUEWS/commit/96351d9672e7ab38eeaa510fd7e1b98d3b8da52c).
 The adapter's make targets take the source checkout as `SUEWS_ROOT`. **ERF
 takes the installation prefix** containing `include/erf_suews.h` and
-`lib/liberf_suews.so`. An empty prefix disables SUEWS. The executable calls
+`lib/liberf_suews.so`. A prefix enables SUEWS on a fresh build. In a reused
+CMake build, set `ERF_ENABLE_SUEWS=ON` or `OFF` explicitly. With GNU Make
+use `USE_SUEWS=TRUE` or `FALSE`. The executable calls
 the shared library directly. Python only prepares and checks the cases.
 
 Run from the ERF root in a checkout with the adapter present. Set `work` to
@@ -146,11 +148,50 @@ Ts. RRTMGP calculates its own spectral fluxes. No upward flux or net
 radiation is added directly to the atmosphere. With feedback disabled,
 skin temperature and albedo stay at their initial values.
 
+## Surface output
+
+Use ERF's standard 2D streams. The [field reference](../../../Docs/sphinx_doc/plotfiles/Plotfile2DReference.rst)
+lists all 32 exchange fields and their units. For the 2 s step in this
+short case, add the following lines to a copy of `inputs` and change
+`erf.suews.diagnostics` to `false` to disable the optional text trace.
+
+```text
+erf.plot2d_int_1 = 150
+erf.plot2d_file_1 = surface
+erf.plotfile2d_type_1 = netcdf
+erf.plot2d_vars_1 = suews_exchange_time suews_qh suews_qe suews_evap_mm suews_qh_applied
+```
+
+The first exchange is in `surface00150_d01.nc`. The heat input in
+`surface00300_d01.nc` comes from the first exchange. Use `amrex` in
+place of `netcdf` to select native AMReX plotfiles with the same fields.
+
+With MPI, parallel NetCDF-C, NumPy and netCDF4 for Python, run the
+following test from the ERF root using the variables defined above.
+The test uses two MPI slots and the default `mpiexec` launcher unless
+`MPIEXEC` is set.
+
+```sh
+make -C "$case_dir" BUILD="$work/netcdf" SUEWS_ROOT="$prefix" NETCDF=ON
+make -C "$case_dir" check-output BUILD="$work/netcdf" KCL="$kcl" OUTPUT="$work/output-check"
+```
+
+This checks the AMReX and NetCDF fields and metadata, the initial fill,
+held values between exchanges, the last applied conservative fluxes,
+large negative heat increments, coordinates across boxes, and restart on
+a different number of ranks. The [London example](../../../Docs/sphinx_doc/CouplingToSUEWS.rst)
+uses a 10 s atmospheric step and writes every 30 steps.
+
 ## Restart and checks
 
 ERF checkpoints hold the previous rain accumulation, held fluxes,
 radiative properties, partial radiation sums and measured heat and water
 increments. Each `suews_restart/i_j.json` stores one native column.
+Version 3 adds the completed exchange and last applied conservative
+fluxes in an AMReX MultiFab under `suews_restart/Exchange`. Version 2
+checkpoints lack these diagnostics. On recovery the exchange fields are
+missing until the next exchange and the step fluxes until the next
+applied update.
 The header binds the state to the step, clock, grid, geometry and feedback
 mode. Resume with the same YAML, time origin, radiation inputs and solver
 settings. The adapter checks the YAML digest and native state. Missing or
