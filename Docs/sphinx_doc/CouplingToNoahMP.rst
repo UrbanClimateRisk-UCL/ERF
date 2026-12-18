@@ -341,6 +341,22 @@ Requirements and configuration:
    urban tile. The full SLUCM prognostic state (facet temperatures, layer
    profiles, canyon humidity, ``SFCDIF_URB`` relaxation state, and moisture
    history) participates in :ref:`noahmp-checkpoint-restart`.
+-  **Nature-based solutions.** ``URBPARM.TBL`` switches ``TREEOPTION = 1``
+   (in-canyon street trees over a vegetated ground fraction ``FVG``) and
+   ``GROPTION = 1`` (green roofs over a roof fraction ``FGR``); both are 0 in
+   the shipped table. ``TREEOPTION = 1`` requires ``TS_SCHEME = 1``. The tree
+   and vegetated-ground state is carried between steps and through
+   checkpoint/restart, and four 2-D plot variables report it on urban cells
+   (-999 elsewhere, and everywhere when ``TREEOPTION = 0``):
+   ``noahmp_urban_tree_temperature`` and
+   ``noahmp_urban_vegetated_ground_temperature`` (K), and
+   ``noahmp_urban_tree_evapotranspiration`` and
+   ``noahmp_urban_vegetated_ground_evapotranspiration`` (kg m\ :sup:`-2`
+   s\ :sup:`-1` per unit urban-tile area; multiply by ``FRC_URB2D`` for the
+   grid-cell value). The distributed-drag option
+   (``slucm_distributed_drag``) remains unsupported. Adding these land fields
+   changes the land checkpoint layout: checkpoints written by earlier builds
+   cannot be restarted from.
 -  **Incompatibility guards.** ERF aborts at initialization if SLUCM is enabled
    together with ``erf.buildings_type = ImmersedForcing``,
    ``erf.terrain_type = ImmersedForcing``, or ``erf.forest_file`` (forest drag)
@@ -351,7 +367,8 @@ Requirements and configuration:
    disallowed while SLUCM is active.
 -  **End-to-end smoke test.** ``Exec/RegTests/SLUCM_Smoke`` exercises the
    coupled urban run, anthropogenic heat (``AHOPTION = 1``), and bulk-urban
-   control with ``erf.most.roughness_type_land = "lsm"``.
+   control with ``erf.most.roughness_type_land = "lsm"``; ``--nbs`` adds a run
+   with trees, vegetated ground and green roofs switched on.
 
 Generating the C++–Fortran Coupling Glue
 ========================================

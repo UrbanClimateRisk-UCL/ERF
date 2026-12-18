@@ -60,6 +60,16 @@ FINITE_FIELDS = [
 URBAN_DIAGS = ["SH_URB2D", "LH_URB2D", "G_URB2D", "RN_URB2D", "TS_URB2D",
                "UST_URB2D", "FRC_URB2D", "UTYPE_URB2D", "TH2_URB2D", "Q2_URB2D"]
 
+# Land-output fields that exist only with the urban NbS on (TREEOPTION = 1),
+# and the matching 2-D plot names.
+NBS_DIAGS = ["TT_URB2D", "TVG_URB2D", "ET_TREE_URB2D", "ET_VG_URB2D"]
+NBS_PLOT2D = {
+    "noahmp_urban_tree_temperature": "TT_URB2D",
+    "noahmp_urban_vegetated_ground_temperature": "TVG_URB2D",
+    "noahmp_urban_tree_evapotranspiration": "ET_TREE_URB2D",
+    "noahmp_urban_vegetated_ground_evapotranspiration": "ET_VG_URB2D",
+}
+
 # (field, minimum |urban - control| required on urban cells, units)
 # Thresholds sit far above round-off and far below "the physics blew up": the
 # point is to catch a silently inert urban tile, not to pin numbers that a
@@ -134,6 +144,8 @@ def main(argv=None) -> int:
                    help="explicitly skip 2-D NetCDF temperature_2m/q2m blending checks")
     p.add_argument("--allow-no-ah", action="store_true",
                    help="explicitly skip urban_ah coupled AHOPTION=1/ALHOPTION=0 checks")
+    p.add_argument("--nbs", action="store_true",
+                   help="also check the urban_nbs run (run_smoke.sh --nbs)")
     args = p.parse_args(argv)
 
     urban_dir = os.path.join(args.work, "urban")
@@ -478,6 +490,10 @@ def main(argv=None) -> int:
                             failures.append(f"dHFX does not match FRC_URB2D * dSH_URB "
                                             f"(max |err| = {dhfx_err:g} W m^-2)")
 
+    # ---- 8. urban nature-based solutions (urban_nbs run, --nbs) -----------
+    if args.nbs:
+        check_nbs(args.work, su_by_step, last_u, mask, failures)
+
     print()
     if failures:
         for f in failures:
@@ -486,6 +502,96 @@ def main(argv=None) -> int:
     print("PASS: SLUCM runs inside ERF, conserves energy on the urban tile, keeps "
           "its response localised there, and leaves Noah-MP's rural budget intact.")
     return 0
+
+
+def check_nbs(work: str, su_by_step: dict, last_u: str, mask, failures: list[str]) -> None:
+    """The urban_nbs run: trees, vegetated ground and green roofs switched on.
+
+    Checks that the run completes with finite fields, that the NbS diagnostics
+    appear only when TREEOPTION = 1, that on urban cells the tree and
+    vegetated-ground temperatures are physical and the evapotranspiration is
+    non-zero, that the four 2-D plot fields carry the same values as the land
+    file on urban cells and the undefined sentinel elsewhere, and that the NbS
+    actually change the urban tile relative to the NbS-off urban run.
+    """
+    nbs_dir = os.path.join(work, "urban_nbs")
+    if not os.path.isdir(nbs_dir):
+        failures.append(f"expected urban_nbs directory {nbs_dir} is missing")
+        return
+    sn = land_samples(nbs_dir)
+    if [s for s, _ in sn] != EXPECTED_STEPS:
+        failures.append(f"urban_nbs wrote land output at steps {[s for s, _ in sn]}, "
+                        f"expected {EXPECTED_STEPS}")
+        return
+    for step, path in sn:
+        absent = [v for v in NBS_DIAGS if v not in variables(path)]
+        if absent:
+            failures.append(f"urban_nbs step {step}: land output lacks {', '.join(absent)}")
+        for name, arr in read(path, FINITE_FIELDS + URBAN_DIAGS + NBS_DIAGS).items():
+            if not np.all(np.isfinite(arr)):
+                bad = int((~np.isfinite(arr)).sum())
+                failures.append(f"urban_nbs step {step}: {name} has {bad} non-finite values")
+
+    leaked = [v for v in NBS_DIAGS if v in variables(last_u)]
+    if leaked:
+        failures.append(f"NbS-off urban run wrote {', '.join(leaked)} despite TREEOPTION = 0")
+    last_n = sn[-1][1]
+    have_n = variables(last_n)
+    missing = [v for v in NBS_DIAGS if v not in have_n]
+    if missing:
+        failures.append(f"urban_nbs land output lacks {', '.join(missing)}")
+        return
+
+    dn = read(last_n)
+    du = read(last_u)
+    tt, tvg = dn["TT_URB2D"][mask], dn["TVG_URB2D"][mask]
+    ett, etv = dn["ET_TREE_URB2D"][mask], dn["ET_VG_URB2D"][mask]
+    print(f"\nUrban NbS (urban_nbs, step {sn[-1][0]}), urban cells:")
+    print(f"  TT_URB2D      {tt.min():9.3f} .. {tt.max():9.3f} K")
+    print(f"  TVG_URB2D     {tvg.min():9.3f} .. {tvg.max():9.3f} K")
+    print(f"  ET_TREE_URB2D {ett.min():11.4e} .. {ett.max():11.4e} kg m^-2 s^-1")
+    print(f"  ET_VG_URB2D   {etv.min():11.4e} .. {etv.max():11.4e} kg m^-2 s^-1")
+    for name, arr in (("TT_URB2D", tt), ("TVG_URB2D", tvg)):
+        if not (np.all(arr > 250.0) and np.all(arr < 350.0)):
+            failures.append(f"urban_nbs {name} outside 250-350 K on urban cells")
+    for name, arr in (("ET_TREE_URB2D", ett), ("ET_VG_URB2D", etv)):
+        if not np.any(arr != 0.0):
+            failures.append(f"urban_nbs {name} is zero on every urban cell")
+        if np.any(np.abs(arr) > 1.0e-3):
+            failures.append(f"urban_nbs {name} exceeds 1e-3 kg m^-2 s^-1 (3.6 mm/h)")
+
+    # the NbS must actually move the urban tile
+    dts = float(np.abs(dn["TS_URB2D"][mask] - du["TS_URB2D"][mask]).max())
+    dlh = float(np.abs(dn["LH_URB2D"][mask] - du["LH_URB2D"][mask]).max())
+    print(f"  NbS vs NbS-off urban run: max |dTS_URB| {dts:.4g} K, max |dLH_URB| {dlh:.4g} W m^-2")
+    if dlh <= 1.0:
+        failures.append(f"urban NbS do not change the urban latent heat flux (max |dLH_URB| = {dlh:g})")
+
+    plt = os.path.join(nbs_dir, f"plt2d{sn[-1][0]:05d}_d01.nc")
+    if not os.path.isfile(plt):
+        failures.append(f"expected NbS 2-D plotfile {plt} is missing")
+        return
+    with Dataset(plt) as pnc:
+        for pname, lname in NBS_PLOT2D.items():
+            if pname not in pnc.variables:
+                failures.append(f"{plt} lacks {pname}")
+                continue
+            v = np.squeeze(np.array(pnc.variables[pname][:], dtype=np.float64))
+            if v.shape != mask.shape:
+                failures.append(f"{plt} {pname} has shape {v.shape}, expected {mask.shape}")
+                continue
+            ref = dn[lname]
+            err = float(np.abs(v[mask] - ref[mask]).max() / max(1.0e-30, np.abs(ref[mask]).max()))
+            rural = v[~mask]
+            print(f"  plt2d {pname}: max rel |plot - land| on urban cells {err:.3g}; "
+                  f"rural range {rural.min():.4g} .. {rural.max():.4g}")
+            # the land file is NF90_FLOAT, the plotfile double: compare at float precision
+            if not err <= 1.0e-6:   # NaN-safe: a NaN error must fail
+                failures.append(f"plt2d {pname} differs from land {lname} on urban cells (rel {err:g})")
+            # the 2-D writer maps Noah-MP's undefined sentinel to -999
+            if not np.all(rural == -999.0):
+                failures.append(f"plt2d {pname} is defined on rural cells "
+                                f"(range {rural.min():g} .. {rural.max():g}); expected -999 there")
 
 
 if __name__ == "__main__":

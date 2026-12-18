@@ -94,23 +94,44 @@ gets an exact-equality assertion.
 
 ## Running it on more than one rank
 
-`--np N` works for any N that divides the 10-cell x extent. Two overrides go in
-automatically, and both are about ERF and Noah-MP rather than about SLUCM:
+`--np N` works for any N that divides the 10-cell x extent. Overrides go in
+automatically, about ERF and Noah-MP rather than about SLUCM:
 
 - Noah-MP asserts that every box starts at `klo`
   (`ERF_NOAHMP_Init.cpp:241`, "z-decomposed grids are unsupported"), so the
   split has to be in x only, and `amr.blocking_factor` has to drop to 1 because
   10 cells do not divide by the default 8.
-- **ERF's 2-D NetCDF plotfile writer hangs on more than one rank.** With
-  `erf.plotfile2d_type_1 = netcdf` on 2 ranks this case stalls at the first
-  `plt2d` write and never returns; the Noah-MP land NetCDF written just before
-  it completes fine. Setting `erf.plot2d_int_1 = -1` lets the same run finish,
-  so `run_smoke.sh` switches the 2-D plotfile off for `--np > 1`. It has not
-  been isolated to a case without Noah-MP, so calling it a pre-existing ERF bug
-  rather than an interaction is still an inference, not a finding.
+- 2-D NetCDF plotfiles stay on for `--np > 1`. They used to hang at the first
+  `plt2d` write on 2 ranks; the multi-rank 2-D writer now uses independent
+  per-box access, and `run_smoke.sh` no longer switches the 2-D plotfile off.
 
 With those in place, 1 rank and 2 ranks agree **bit for bit** on all 54 land
 fields, which is the decomposition-independence check worth having.
+
+## Nature-based solutions (`--nbs`)
+
+`--nbs` adds a fourth run, `urban_nbs`: the urban run with `TREEOPTION = 1`,
+`GROPTION = 1` and `FGR = 0.5` written into its copy of `URBPARM.TBL` (the
+script checks each rewrite took), and the four NbS 2-D plot variables added to
+`erf.plot2d_vars_1` on the command line. `check_smoke.py --nbs` then asserts
+that the NbS land diagnostics (`TT_URB2D`, `TVG_URB2D`, `ET_TREE_URB2D`,
+`ET_VG_URB2D`) are absent from the NbS-off urban run and present in this one,
+that tree and vegetated-ground temperatures lie in 250-350 K and
+evapotranspiration is non-zero and below 1e-3 kg m^-2 s^-1 on urban cells,
+that the NbS move the urban latent heat flux by more than 1 W m^-2, and that
+each 2-D plot field equals its land-file twin on urban cells (to float
+precision) and is -999 on rural ones.
+
+`compare_ranks.py --a DIR1 --b DIR2 --case urban_nbs` compares every variable
+of every land and 2-D sample between two work directories, for example a
+1-rank and a 2-rank run. With `--rtol 0` it doubles as a bit-identity check
+between two builds.
+
+Reference, one and two ranks, step 1800: `TT_URB2D` 303.4-304.8 K,
+`TVG_URB2D` 304.5-304.8 K, `ET_TREE_URB2D` 2.66-2.70e-5 and `ET_VG_URB2D`
+0.94-1.09e-6 kg m^-2 s^-1; max |dLH_URB| against the NbS-off run 123.6 W m^-2;
+plot vs land agreement better than 6e-8. The 1- and 2-rank `urban_nbs` runs
+agree bit for bit on all 609 variable-samples.
 
 ## Reference output
 

@@ -28,7 +28,12 @@
     /* urban 2-m tile diagnostics (SLUCM; blended into unified 2-m output) */ \
     X(noahmp_temperature_2m_urban)                                            \
     X(noahmp_water_vapor_mixing_ratio_2m_urban)                               \
-    X(noahmp_urban_fraction)
+    X(noahmp_urban_fraction)                                                  \
+    /* urban nature-based solutions (SLUCM TREEOPTION = 1; undefined if off) */\
+    X(noahmp_urban_tree_temperature)                                          \
+    X(noahmp_urban_vegetated_ground_temperature)                              \
+    X(noahmp_urban_tree_evapotranspiration)                                   \
+    X(noahmp_urban_vegetated_ground_evapotranspiration)
 
 // Forcing ERF -> Noah-MP, mechanical 1:1 copies: X( ERF comp, NoahmpIO member ).
 // 3D members use the k/j transpose MEMBER(i,1,j); 2D use MEMBER(i,j).
@@ -76,7 +81,11 @@
     X(    o_qfx,        QFX       )                                           \
     X(    o_noahmp_t2m_urb,  th2_urb2d )                                      \
     X(    o_noahmp_q2m_urb,  q2_urb2d  )                                      \
-    X(    o_noahmp_frc_urb,  frc_urb2d )
+    X(    o_noahmp_frc_urb,  frc_urb2d )                                      \
+    X(    o_noahmp_tt_urb,   tt_urb2d  )                                      \
+    X(    o_noahmp_tvg_urb,  tvg_urb2d )                                      \
+    X(    o_noahmp_et_tree_urb, et_tree_urb2d )                               \
+    X(    o_noahmp_et_vg_urb,   et_vg_urb2d   )
 
 #define NOAHMP_OUTPUT_2D_FIELDS(X) NOAHMP_OUTPUT_2D_FIELDS_HEAD(X)            \
                                    NOAHMP_OUTPUT_2D_FIELDS_TAIL(X)
@@ -106,7 +115,11 @@
     X(   ZNT_o,            znt,               o_znt         )                  \
     X(   TH2URB_o,         noahmp_temperature_2m_urban, o_noahmp_t2m_urb    ) \
     X(   Q2URB_o,          noahmp_water_vapor_mixing_ratio_2m_urban, o_noahmp_q2m_urb ) \
-    X(   FRCURB_o,         noahmp_urban_fraction,       o_noahmp_frc_urb    )
+    X(   FRCURB_o,         noahmp_urban_fraction,       o_noahmp_frc_urb    ) \
+    X(   TTURB_o,          noahmp_urban_tree_temperature, o_noahmp_tt_urb   ) \
+    X(   TVGURB_o,         noahmp_urban_vegetated_ground_temperature, o_noahmp_tvg_urb ) \
+    X(   ETTREEURB_o,      noahmp_urban_tree_evapotranspiration, o_noahmp_et_tree_urb ) \
+    X(   ETVGURB_o,        noahmp_urban_vegetated_ground_evapotranspiration, o_noahmp_et_vg_urb )
 
 // ---------------------------------------------------------------------------
 //  Reusable field emitters -- the per-row action applied when a registry is

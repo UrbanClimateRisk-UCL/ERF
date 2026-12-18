@@ -464,12 +464,30 @@ See §8.
    reused as street width), and a `print*` inside the `TREEOPTION = 1` shortwave
    branch that emits one line per urban column per step. All are dormant at the
    shipped defaults but argue for a documented patch list rather than "unmodified".
+   *Update (NbS state persistence):* the file was since re-vendored from WRF
+   `develop` (`#2272` + `#2312` + `#2329`), which removes the `print*` and
+   guards the `XXXVG` initialisation. Enabling `TREEOPTION = 1` in ERF found
+   three more defects on the tree path, patched with `! ERF:` markers:
+   `SLEAF` read by `STOMATAL` at night without being set (so it carried the
+   previous column's daytime value, breaking restart and decomposition
+   invariance), the per-layer transpiration `ETR`/`ETG` read by `SMFLX`
+   unset when dew skips `TRANSP`, and `SSTEP` leaving the bottom soil layer
+   unassigned. Three upstream non-conservative steps remain and are measured
+   rather than changed: the `[SMCWLT, SMCMAX]` and `0.07` soil-moisture
+   floors, the bottom layer's root uptake that `SSTEP` never removes, and
+   intermediate-layer drainage in `SRT` added below but not taken out.
 7. **Default option set.** `AHOPTION`, `ALHOPTION`, `GROPTION`, `TREEOPTION`,
    `IRI_SCHEME` are **all 0** by default and `IMP_SCHEME = 1`. Phase 1 ships
    exactly those — the WRF-comparable configuration, and the only one whose code
    paths avoid the §7.6 defects. Expose `AHOPTION` (anthropogenic heat) as a
    documented knob since it needs only `AH_TBL`/`AHDIUPRF` plus a correct `OMG`;
    keep `TREEOPTION`/`GROPTION` out until upstream fixes the uninitialised state.
+   *Update (NbS state persistence):* `TREEOPTION = 1` and `GROPTION = 1` are
+   now accepted. The eight per-column tree and vegetated-ground state arrays
+   (`TVG`, `TT`, `XXXVG`, `CMCG`, `FLXHUMVG`, `FLXHUMT`; per layer `TVGL`,
+   `SMG`) are `NoahmpIOVarType` members carried between steps and through
+   restart, `TREEOPTION = 1` requires `TS_SCHEME = 1`, and the shipped table
+   keeps both options at 0. `slucm_distributed_drag` stays guarded.
 8. **Direct/diffuse partitioning is hard-coded.** `module_sf_urban.F:948-951`
    sets `SSGD = 0.75·SSG` unconditionally, discarding both the driver's argument
    and ERF's real banded direct/diffuse fluxes from RRTMGP. Under overcast skies
@@ -555,6 +573,7 @@ gitignored. Either drop it or make the Makefile skip the parse-time run when
     **`cmr/chr/cmc/chc_sfcdif`** (the `SFCDIF_URB` iteration state, relaxed with
     `WOLD = 0.15` — genuinely prognostic and missed by the first draft);
     `flxhum{r,b,g}_urb2d` and `drel{r,b,g}_urb2d` (their `*P = *` prologue is
-    unconditional). Add `cmcr/tgr/tgrl/smr` if `GROPTION = 1`, and the tree set
-    if `TREEOPTION = 1`. `uc_urb2d` is diagnostic (recomputed from `UA` before
+    unconditional). Add `cmcr/tgr/tgrl/smr` and `cmgr/chgr_sfcdif` if
+    `GROPTION = 1`, and `tvg/tt/xxxvg/cmcg/flxhumvg/flxhumt_urb2d` +
+    `tvgl/smg_urb3d` if `TREEOPTION = 1` (both now implemented). `uc_urb2d` is diagnostic (recomputed from `UA` before
     first use). None of these appear in `NoahmpWriteRestartMod.F90` today.
