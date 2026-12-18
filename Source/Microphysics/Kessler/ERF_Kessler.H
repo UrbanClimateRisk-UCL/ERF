@@ -182,6 +182,7 @@ private:
     // constants
     amrex::Real m_fac_cond;
     bool m_do_cond;
+    bool m_closed_rain_top = false;
     MoistureType m_moisture_type = MoistureType::None;
 
     // Pointer to terrain data

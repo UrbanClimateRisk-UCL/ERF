@@ -87,7 +87,8 @@ Final-time writes use each stream's configured format independently.
 Primary native AMReX 2D and 3D plotfiles contain an execution and ancestry
 record in ``job_info``. Each output has its own artifact UUID. Native AMReX 2D
 plotfiles also write ``2DMetadata.json``. NetCDF output uses the same public 2D
-variable names but does not provide the equivalent sidecar metadata. See
+variable names and stores units, long names and applicable missing values
+as NetCDF attributes. See the :ref:`SUEWS example <SUEWSOutput>`,
 :ref:`sec:Provenance` and :ref:`sec:Plotfile2DMetadata`.
 
 Subvolume output uses the native AMReX single-level plotfile writer. The

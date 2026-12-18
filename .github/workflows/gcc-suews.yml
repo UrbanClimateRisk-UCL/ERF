@@ -1,0 +1,96 @@
+name: Linux GCC NetCDF SUEWS
+
+on:
+  push:
+    branches: [development]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.head_ref }}-linux-gcc-suews
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    uses: ./.github/workflows/detect-changes.yml
+
+  # Exercise the optional external dependency separately from the ordinary
+  # ERF and Noah-MP jobs. The synthetic case needs no tower data or SuPy.
+  suews:
+    needs: changes
+    if: needs.changes.outputs.run-erf-ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      ADAPTER: Source/LandSurfaceModel/SUEWS/adapter
+      CASE_DIR: Exec/RegTests/SUEWS
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get AMReX and the pinned SUEWS source
+        run: |
+          git submodule update --init Submodules/AMReX
+          git clone --filter=blob:none --no-checkout https://github.com/UMEP-dev/SUEWS.git "$RUNNER_TEMP/SUEWS"
+          git -C "$RUNNER_TEMP/SUEWS" checkout --detach "$(cat "$ADAPTER/SUEWS_REVISION")"
+
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: erf-suews-ci
+          create-args: >-
+            -c conda-forge
+            cmake=3.31 gcc gxx gfortran openmpi
+            hdf5=*=mpi_openmpi_* libnetcdf=*=mpi_openmpi_*
+            python=3.12 pyyaml numpy netcdf4
+
+      - name: Build the external library and exercise its C interface
+        run: |
+          make -C "$ADAPTER" boundaries SUEWS_ROOT="$RUNNER_TEMP/SUEWS" \
+              PREFIX="$RUNNER_TEMP/prefix" JOBS=4
+
+      - name: Check unsupported configurations in both build systems
+        run: |
+          for setting in ERF_PRECISION=SINGLE ERF_ENABLE_CUDA=ON ERF_ENABLE_HIP=ON ERF_ENABLE_SYCL=ON; do
+            build="$RUNNER_TEMP/reject-${setting%%=*}"
+            if cmake -S . -B "$build" -DERF_ENABLE_SUEWS=ON \
+                -DSUEWS_ROOT="$RUNNER_TEMP/prefix" "-D$setting" > "$RUNNER_TEMP/config.log" 2>&1; then
+              echo "Unexpected success for $setting"
+              exit 1
+            fi
+            grep -F 'SUEWS requires a double precision CPU build' "$RUNNER_TEMP/config.log"
+            test ! -d "$build/Submodules/AMReX"
+          done
+          # Isolate the ERF checks from AMReX probes for installed GPU tools.
+          for setting in PRECISION=FLOAT USE_CUDA=TRUE USE_HIP=TRUE USE_SYCL=TRUE; do
+            if make -n -f Source/LandSurfaceModel/Make.package USE_SUEWS=TRUE \
+                SUEWS_ROOT="$RUNNER_TEMP/prefix" PRECISION=DOUBLE "$setting" \
+                > "$RUNNER_TEMP/config.log" 2>&1; then
+              echo "Unexpected success for $setting"
+              exit 1
+            fi
+            grep -F 'SUEWS requires a double precision CPU build' "$RUNNER_TEMP/config.log"
+          done
+
+      - name: Build ERF with parallel NetCDF and SUEWS
+        run: |
+          export NETCDF_DIR="$CONDA_PREFIX"
+          make -C "$CASE_DIR" NETCDF=ON BUILD="$RUNNER_TEMP/build" \
+              SUEWS_ROOT="$RUNNER_TEMP/prefix" JOBS=4
+
+      - name: Check feedback, restart, rank changes and both output formats
+        run: |
+          for target in check ranks check-output; do
+            make -C "$CASE_DIR" "$target" BUILD="$RUNNER_TEMP/build" \
+                KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUNNER_TEMP/$target"
+          done

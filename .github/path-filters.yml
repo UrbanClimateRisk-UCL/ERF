@@ -50,6 +50,13 @@ core:
   - 'Source/**/*.F90'
   - 'Source/**/*.f90'
   - 'Source/**/Make.package'
+  # The external SUEWS adapter is built separately from the C++ solver.
+  - 'Source/LandSurfaceModel/SUEWS/adapter/**/*.rs'
+  - 'Source/LandSurfaceModel/SUEWS/adapter/tests/*.c'
+  - 'Source/LandSurfaceModel/SUEWS/adapter/tests/*.py'
+  - 'Source/LandSurfaceModel/SUEWS/adapter/Cargo.*'
+  - 'Source/LandSurfaceModel/SUEWS/adapter/Makefile'
+  - 'Source/LandSurfaceModel/SUEWS/adapter/SUEWS_REVISION'
 
 noahmp:
   # Source/LandSurfaceModel/Noah-MP/dev/ holds the SLUCM coupling plan and the

@@ -62,15 +62,16 @@ CANDIDATE_RE = re.compile(
     r"(?m)^[ \t]*\{[ \t]*DiagnosticID::(?P<diagnostic_id>[A-Za-z_]\w*)\b"
 )
 
-# This expression handles only the fixed catalog's six-field initializer
-# layout. It is not intended to parse arbitrary C++.
+# Match six fixed metadata fields and an optional typed LSM restriction.
+# The restriction affects availability, not the five-column reference table.
 DESCRIPTOR_RE = re.compile(
     r"(?m)^[ \t]*\{[ \t]*DiagnosticID::(?P<diagnostic_id>[A-Za-z_]\w*)"
     r"\s*,\s*\"(?P<name>[^\"]*)\"\s*,\s*"
     r"\"(?P<long_name>[^\"]*)\"\s*,\s*"
     r"\"(?P<units>[^\"]*)\"\s*,\s*"
     r"DiagnosticCategory::(?P<category>[A-Za-z_]\w*)\s*,\s*"
-    r"MissingPolicy::(?P<policy>[A-Za-z_]\w*)\s*\}[ \t]*,?"
+    r"MissingPolicy::(?P<policy>[A-Za-z_]\w*)\s*"
+    r"(?:,\s*LandSurfaceType::[A-Za-z_]\w*\s*)?\}[ \t]*,?"
 )
 RST_ROW_RE = re.compile(r"^[ \t]*\* - ``(?P<name>[^`]+)``[ \t]*$")
 RST_CELL_RE = re.compile(r"^[ \t]*- (?P<value>.*)$")

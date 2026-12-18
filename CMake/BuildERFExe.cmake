@@ -193,6 +193,14 @@ function(build_erf_lib erf_lib_name)
     target_compile_definitions(${erf_lib_name} PUBLIC ERF_USE_NETCDF)
   endif()
 
+  ########################## SUEWS ###################################
+  if(ERF_ENABLE_SUEWS)
+    target_compile_definitions(${erf_lib_name} PUBLIC ERF_USE_SUEWS)
+    target_include_directories(${erf_lib_name} PRIVATE "${SRC_DIR}/LandSurfaceModel/SUEWS")
+    target_sources(${erf_lib_name} PRIVATE ${SRC_DIR}/LandSurfaceModel/SUEWS/ERF_SUEWS.cpp)
+    target_link_libraries(${erf_lib_name} PRIVATE SUEWS::Adapter)
+  endif()
+
   ########################## NOAHMP ##################################
   if(ERF_ENABLE_NOAHMP)
     target_include_directories(${erf_lib_name} PUBLIC

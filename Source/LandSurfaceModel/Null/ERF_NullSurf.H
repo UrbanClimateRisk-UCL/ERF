@@ -7,6 +7,24 @@
 #include "ERF_DataStruct.H"
 #include "ERF_SurfacePrecipitation.H"
 
+#include <optional>
+
+// Schemes that subcycle can publish one completed exchange separately from
+// their live coupling fields. The columns of values follow names, with -999
+// for an exchange that has not yet happened. These are read-only to the host.
+struct LandSurfaceExchange {
+    amrex::Vector<std::string> names;
+    amrex::MultiFab values;
+};
+
+// A scheme which updates the conserved state directly can supply the fluxes
+// actually applied during the last atmospheric step. Empty pointers mean
+// that it has not yet applied a flux. Other schemes use the SurfaceLayer.
+struct AppliedLandFluxes {
+    const amrex::MultiFab* rhotheta = nullptr;
+    const amrex::MultiFab* rhoqv = nullptr;
+};
+
 class NullSurf {
 
  public:
@@ -42,10 +60,20 @@ class NullSurf {
                         amrex::MultiFab* /*qfx3_out*/,
                         const SurfacePrecipAccumulationSources& /*precip_sources*/,
                         const amrex::Real& /*elapsed_time*/,
-                        const amrex::Real& /*dt_advance*/,
+                        const amrex::Real& dt_advance,
                         const int& /*nstep*/,
                         const bool /*updated_lev0*/,
-                        const amrex::MultiFab* /*z_phys_nd*/ = nullptr) { }
+                        const amrex::MultiFab* /*z_phys_nd*/ = nullptr)
+    {
+        // Time-only schemes keep their existing Advance implementation.
+        Advance(dt_advance);
+    }
+
+    virtual const LandSurfaceExchange*
+    Lsm_Exchange () const { return nullptr; }
+
+    virtual std::optional<AppliedLandFluxes>
+    Lsm_Applied_Fluxes () const { return std::nullopt; }
 
     virtual
     void
@@ -148,15 +176,17 @@ class NullSurf {
     void
     Set_LSM_Step (int /*step*/) { }
 
-    // Full LSM prognostic-state restart I/O. No-op for models that carry no
-    // persistent prognostic state beyond their checkpointed MultiFabs.
+    // Schemes with state outside the host MultiFabs own their restart
+    // directory and compatibility checks. An empty name needs no extra I/O.
+    virtual std::string Lsm_Restart_Name () const { return {}; }
+
     virtual
     void
     Write_Lsm_Restart (const std::string& /*dir*/) const { }
 
     virtual
     void
-    Read_Lsm_Restart (const std::string& /*dir*/) { }
+    Read_Lsm_Restart (const std::string& /*dir*/, int /*host_step*/) { }
 
     // Urban canopy status (SLUCM active on this level) and per-level land-file
     // presence; used to enforce SLUCM fine-level and urb_frac sync contracts.

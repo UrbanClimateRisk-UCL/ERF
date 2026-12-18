@@ -185,13 +185,18 @@ jobs:
         ( cd Tests/Unit/Shoc && ./erf_shoc_unit_tests --gtest_brief=1 )
       working-directory: ${{ github.workspace }}/erf_clone/build
 
+    # Both ranks run on one host. UCX can select an unusable MANA device
+    # on hosted runners and abort MPI_Comm_dup even in the hello-world test.
     - name: Run Parallel Unit Tests
+      env:
+        OMPI_MCA_pml: ob1
       run: |
         ctest -L parallel --output-on-failure --no-tests=error
       working-directory: ${{ github.workspace }}/erf_clone/build
 
     - name: Run Coupled SLUCM_Smoke Integration Test (np=2)
       env:
+        OMPI_MCA_pml: ob1
         OMPI_MCA_rmaps_base_oversubscribe: "1"
       run: |
         "${ERF_DIR}/Exec/RegTests/SLUCM_Smoke/run_smoke.sh" \

@@ -1,0 +1,2 @@
+CEXE_headers += ERF_SUEWS.H
+CEXE_sources += ERF_SUEWS.cpp

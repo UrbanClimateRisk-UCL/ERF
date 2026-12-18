@@ -254,18 +254,17 @@ ERF::WriteCheckpointFile () const
                 VisMF::Write(lsm_vars, MultiFabFileFullPrefix(lev, checkpointname, "Level_", "LsmFlux" + std::to_string(iflux)));
             }
 
-            // Write the full LSM prognostic state (e.g. NoahMP soil/snow/canopy)
-            // to chk*/noahmp_restart/Level_<lev>.nc so a restart reproduces a
-            // cold-start trajectory bitwise (issue #3255). The LSM model writes
-            // its blocks collectively; no-op for models without such state.
-            // Create the subdir on rank 0 and barrier before the collective open
-            // so no rank races ahead of the directory existing.
-            std::string LsmRestartDir(checkpointname + "/noahmp_restart");
-            if (ParallelDescriptor::IOProcessor()) {
-                amrex::UtilCreateDirectory(LsmRestartDir, 0755);
+            // Only schemes with additional state need a restart directory.
+            // All ranks must see it before the collective write begins.
+            const auto name = lsm.Lsm_Restart_Name(lev);
+            if (!name.empty()) {
+                const auto dir = checkpointname + "/" + name;
+                if (ParallelDescriptor::IOProcessor()) {
+                    amrex::UtilCreateDirectory(dir, 0755);
+                }
+                ParallelDescriptor::Barrier();
+                lsm.Write_Lsm_Restart(lev, dir);
             }
-            ParallelDescriptor::Barrier();
-            lsm.Write_Lsm_Restart(lev, LsmRestartDir);
         }
 
         // Write the radiation heating rates
@@ -786,6 +785,10 @@ ERF::ReadCheckpointFile ()
                 check_mesh_type(lev);
             }
 #endif
+        } else if (micro) {
+            // Constant-dz restarts skip init_zphys. Restore the spacing for
+            // sedimentation independently of the active land surface model.
+            micro->Set_dzmin(lev, geom[lev].CellSize(2));
         }
 
         // Read in the moisture model restart variables
@@ -1044,24 +1047,12 @@ ERF::ReadCheckpointFile ()
                            << std::endl;
         }
 
-        // Restore the full LSM prognostic state (e.g. NoahMP soil/snow/canopy)
-        // from chk*/noahmp_restart. lsm.Init() during MakeNewLevelFromScratch
-        // has already cold-initialized this state from wrfinput/tables; this
-        // overwrites it with the checkpoint, and NoahMP's per-step In-transfer
-        // pulls it into the physics state on the first Advance (issue #3255).
-        // Legacy checkpoints without this directory fall back to cold-init.
-        std::string LsmRestartDir(restart_chkfile + "/noahmp_restart");
-        if (amrex::FileExists(LsmRestartDir + "/Level_0.nc")) {
-            for (int lev = 0; lev <= finest_level; ++lev) {
-                lsm.Read_Lsm_Restart(lev, LsmRestartDir);
+        // The selected scheme owns its clock checks and legacy fallback.
+        for (int lev = 0; lev <= finest_level; ++lev) {
+            const auto name = lsm.Lsm_Restart_Name(lev);
+            if (!name.empty()) {
+                lsm.Read_Lsm_Restart(lev, restart_chkfile + "/" + name, istep[lev]);
             }
-            amrex::Print() << "Restored full NoahMP prognostic state from "
-                           << LsmRestartDir << std::endl;
-        } else {
-            amrex::Print() << "Warning: legacy checkpoint without noahmp_restart; "
-                           << "NoahMP prognostic state cold-initialized from wrfinput "
-                           << "(land trajectory will differ from cold start)."
-                           << std::endl;
         }
     }
 

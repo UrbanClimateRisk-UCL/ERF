@@ -254,8 +254,9 @@ AMReX metadata and NetCDF limitations
 
 Sampled-level metadata records ``source_field`` and ``vertical_coordinate`` in
 the native AMReX ``2DMetadata.json`` sidecar. NetCDF 2D output uses the same
-sampled-level variable names, but it does not write sampled-level metadata
-attributes.
+sampled-level variable names and includes units, long names and applicable
+missing values. The source-field and vertical-coordinate records remain
+specific to AMReX.
 
 The sampled-level record has this form:
 
