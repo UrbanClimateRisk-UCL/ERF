@@ -20,17 +20,28 @@ AVERAGE = {
     "suews_qh_applied": "Sensible heat flux applied in ERF",
     "sw_flux_dn": "Downwelling shortwave radiation supplied to SUEWS",
     "lw_flux_dn": "Downwelling longwave radiation supplied to SUEWS",
+    "suews_sw_up": "SUEWS upwelling shortwave radiation",
+    "suews_lw_up": "SUEWS upwelling longwave radiation",
 }
 POINT = {
     "suews_tair_c": ("Air temperature at the SUEWS sampling height", "degree_Celsius"),
     "suews_pressure_hpa": ("Air pressure at the SUEWS sampling height", "hPa"),
     "suews_wind_ms": ("Wind speed supplied to SUEWS", "m s-1"),
     "suews_rh_pct": ("Relative humidity with respect to liquid water", "%"),
-    "suews_tsurf_c": ("SUEWS aerodynamic surface temperature", "degree_Celsius"),
+    "suews_tsurf_c": ("SUEWS surface temperature", "degree_Celsius"),
+    "suews_ustar": ("SUEWS friction velocity", "m s-1"),
+    "albedo": ("SUEWS bulk albedo", "1"),
 }
-TOTAL = {"suews_rain_mm": "Rain supplied by ERF", "suews_evap_mm": "Signed SUEWS evaporation"}
+TOTAL = {
+    "suews_rain_mm": ("Rain supplied by ERF", "mm"),
+    "suews_evap_mm": ("Signed SUEWS evaporation", "mm"),
+    "suews_runoff_mm": ("SUEWS runoff", "mm"),
+    "suews_heat_added": ("Heat added to ERF", "J m-2"),
+    "suews_water_added": ("Water added to ERF", "kg m-2"),
+}
 PROFILE = {
     "temp": ("Air temperature", "K"), "qv": ("Water vapour mixing ratio", "kg kg-1"),
+    "qc": ("Cloud water mixing ratio", "kg kg-1"), "qp": ("Rain mixing ratio", "kg kg-1"),
     "x_velocity": ("Grid x wind", "m s-1"), "y_velocity": ("Grid y wind", "m s-1"),
     "z_velocity": ("Vertical velocity", "m s-1"),
 }
@@ -54,6 +65,9 @@ def define(f, sites, variant, feedback, radiation):
     f.land_feedback = int(feedback)
     f.history = "Derived from native ERF NetCDF plots by SUEWS_London/product.py"
     f.sampling_height_agl_m = 80.
+    f.exchange_interval_seconds = INTERVAL
+    f.feedback_note = ("When enabled, the preceding exchange supplies the heat and water "
+                       "applied over each five-minute interval. The first interval has no feedback.")
     f.analysis_note = "Use time > 86400 s and interior = 1 for the seven-day summary"
     for key, size in (("time", None), ("height", len(HEIGHTS)), ("y", NY), ("x", NX), ("nv", 2)):
         f.createDimension(key, size)
@@ -86,6 +100,10 @@ def define(f, sites, variant, feedback, radiation):
             item = f.createVariable(key, v.dtype, v.dimensions, zlib=True)
             item.setncatts({k: v.getncattr(k) for k in v.ncattrs() if k != "_FillValue"})
             item[:] = v[:]
+    f["elevation"].long_name = "WPS cell elevation used in the site metadata"
+    ground = f.createVariable("z_surf", "f8", ("y", "x"), zlib=True)
+    ground.long_name = "ERF fitted ground elevation used for height interpolation"
+    ground.coordinates, ground.grid_mapping, ground.units = "latitude longitude", "crs", "m"
     mask = f.createVariable("interior", "i1", ("y", "x"))
     mask.long_name = "Cells outside the four-cell lateral boundary bands"
     mask[:] = INTERIOR
@@ -101,10 +119,11 @@ def define(f, sites, variant, feedback, radiation):
         field(key, label, "W m-2", "mean")
     for key, (label, unit) in POINT.items():
         field(key, label, unit, "point")
-    for key, label in TOTAL.items():
-        field(key, label, "mm", "sum")
+    for key, (label, unit) in TOTAL.items():
+        field(key, label, unit, "sum")
     for key, (label, unit) in PROFILE.items():
         field(key, label, unit, "point", True)
+
 
 class Collector:
     """Aggregate six completed exchanges and the matching atmospheric snapshot."""
@@ -118,6 +137,7 @@ class Collector:
         if n == 0:
             if kind == "surface":
                 self.ground = fields["z_surf"]
+                self.f["z_surf"][:] = self.ground
             return
         if kind == "surface":
             for key in (*AVERAGE, *TOTAL):

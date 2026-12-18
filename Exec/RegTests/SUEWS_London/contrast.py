@@ -23,8 +23,13 @@ def pair(work, feedback, minutes, skip, control):
             for s in (a, b):
                 np.testing.assert_array_equal(s["suews_feedback"], int(feedback))
                 np.testing.assert_array_equal(s["suews_exchange_time"], step*DT)
-            for name in ("suews_qh", "suews_qe", "suews_qf", "suews_qn", "suews_qs"):
+            for name in ("suews_qh", "suews_qe", "suews_qf", "suews_qn", "suews_qs",
+                         "suews_qh_applied", "sw_flux_dn", "lw_flux_dn"):
                 total[name] = total.get(name, 0.) + (a[name]-b[name])/6
+        if not feedback and n:
+            for name in ("suews_wind_ms", "suews_rh_pct", "suews_tair_c", "suews_pressure_hpa",
+                         "suews_rain_mm", "sw_flux_dn", "lw_flux_dn"):
+                np.testing.assert_array_equal(a[name], b[name], err_msg=f"{step} {name}")
         if n % 6:
             continue
         atm = [snapshot(path, step, False) for path in paths]
@@ -35,10 +40,6 @@ def pair(work, feedback, minutes, skip, control):
         if not n or not feedback:
             for name, field in atm[0].items():
                 np.testing.assert_array_equal(field, atm[1][name], err_msg=f"{step} {name}")
-        if not feedback and n:
-            for name in ("suews_wind_ms", "suews_rh_pct", "suews_tair_c", "suews_pressure_hpa",
-                         "suews_rain_mm", "sw_flux_dn", "lw_flux_dn"):
-                np.testing.assert_array_equal(a[name], b[name], err_msg=f"{step} {name}")
         if n*5 > skip:
             z = atm[0]["z_phys"] - a["z_surf"]
             delta = {**total, "T80_K": a["suews_tair_c"] - b["suews_tair_c"]}

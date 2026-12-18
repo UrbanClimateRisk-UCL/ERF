@@ -10,7 +10,7 @@ compares the whole London surface with a spatially uniform control.
 This is a research case in [UCL ERF](https://github.com/UrbanClimateRisk-UCL/ERF).
 It uses one continuous three-dimensional air domain, an independent state
 for each of 864 land cells and the [external library](../../../Source/LandSurfaceModel/SUEWS/adapter/README.md).
-All five surface configurations use the same unmodified SUEWS revision.
+All surface configurations use the same unmodified SUEWS revision.
 The 4 × 4 [tower example](../SUEWS_UK/README.md) is a separate experiment.
 
 ## Build and data
@@ -86,11 +86,18 @@ Six ranks own six full-height boxes. A different rank count is possible.
 and water feedback at every exchange where the relevant fields are present.
 `product` checks the native files again before saving `verification.json`
 and `analysis.nc`. It takes six non-overlapping five-minute intervals per
-half hour. It averages heat fluxes and radiation, sums rain and evaporation
-and samples atmospheric state at the end of the interval. Profiles are
+half hour. It averages heat fluxes and radiation, sums water depths and the heat
+and water actually added to ERF, and samples atmospheric state at the end
+of the interval. The applied heat and water follow the land exchange by
+one five-minute interval. Even half-hour means can differ between
+`suews_qh` and `suews_qh_applied`. Profiles include temperature, all
+three wind components, vapour, cloud water and rain. They are
 linearly interpolated in physical height to 100, 300, 500, 1000 and 2000 m
-above local ground. Computations and tests use native precision. Only the
-derived time-dependent variables are stored as 32-bit floats.
+above local ground. Subtract `z_surf` from `z_phys` when working with the
+native files. ERF constructs a fitted mesh from nodal heights. Its cell
+ground can differ from the WPS `elevation` used for site metadata and
+the pressure comparison. Computations and tests use native precision.
+Only the derived time-dependent variables are stored as 32-bit floats.
 
 ```bash
 python - <<'PY'
@@ -187,8 +194,9 @@ Use `--control mean` with `contrast.py` for this sensitivity.
 `contrast.py` reports mapped minus control. Use the signed area-weighted
 mean to assess a shift and the root mean square to assess spatial change.
 They answer different questions. With feedback off, the two surfaces should
-still give different QH, while all requested atmospheric fields and forcing
-inputs agree exactly. Failures stop the comparison.
+still give different QH, while all requested atmospheric fields agree every
+half hour and forcing inputs agree at all five-minute exchanges. Failures
+stop the comparison.
 
 The scores use 2012-08-16 00:00 to 2012-08-23 00:00 UTC after one day of
 spin-up. The nearest 1 km cell covers a different surface from the changing
@@ -235,10 +243,10 @@ model top. The atmosphere is driven by six-hourly ERA5 boundary analyses,
 including an opt-in dry-density target. The case uses three-dimensional
 Smagorinsky mixing, warm-rain Kessler microphysics and no separate MOST
 or planetary boundary layer scheme. Kessler provides all rain. Inflow does
-not prescribe cloud condensate. Check cloud water in `atmos*`, downwelling radiation and rain in
-`surface*`, and pressure departures in `verification.json` before
-interpreting flux errors. The limited domain and this turbulence closure
-limit the use of this experiment to coupling research.
+not prescribe cloud condensate. Check cloud water in `atmos*`,
+downwelling radiation and rain in `surface*`, and pressure departures in
+`verification.json` before interpreting flux errors. The domain size
+and turbulence closure limit the use of this case to coupling research.
 
 The land map bins 86588 equal-area London samples by centre after
 normalising rounding in the seven fractions. The SiteSelect year is 2015.
