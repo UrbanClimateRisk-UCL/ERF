@@ -19,7 +19,7 @@ Start in the ERF root on Linux. Follow the build and tower data sections in
 [Coupling to SUEWS](../../../Docs/sphinx_doc/CouplingToSUEWS.rst) through
 extraction of the four Urban-PLUMBER files. Keep the same shell, activated
 environment, `SRC` (SUEWS source checkout), `PREFIX` (installed adapter),
-`EXE` (MPI, double precision CPU and parallel NetCDF), `INPUTS`, `RUN`,
+`EXE` (MPI, double precision and parallel NetCDF), `INPUTS`, `RUN`,
 `inc` and `lib`. Use an absolute, dedicated work directory. Install WPS with
 geogrid, metgrid and the standard static geography, including MODIS lakes.
 Set `WPS` to the directory containing `geogrid/` and `metgrid/` and `GEOG`
@@ -78,6 +78,19 @@ ncdump -h atmos00180_d01.nc
 ncdump -h analysis.nc
 cd -
 ```
+
+For the [CUDA build](../SUEWS/README.md#nvidia-gpu-execution), perform
+the same check in a fresh directory on a compute node with one visible
+GPU. Use the same prepared inputs and a single MPI rank.
+
+```bash
+make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
+    RUN="$WORK/cuda/mapped-true" MINUTES=30
+```
+
+Check for CUDA initialisation in `$WORK/cuda/mapped-true/run.log`. The
+native output names and the analysis recipe are unchanged. The atmosphere
+runs on the GPU and the external SUEWS library runs on the host.
 
 This first run prescribes KCL downwelling radiation across the domain.
 It isolates land and dynamical differences under common radiation. The file

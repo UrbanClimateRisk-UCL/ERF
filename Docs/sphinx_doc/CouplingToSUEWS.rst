@@ -436,6 +436,62 @@ each radiation experiment first. The 2015 land sample and 2010s heat
 climatology do not provide contemporaneous surface observations for August
 2012. Spatial sensitivity and agreement with the tower are separate tests.
 
+.. _SUEWSCUDA:
+
+Run the same case with CUDA
+---------------------------
+
+The CPU and CUDA executables select the same scheme with
+``erf.land_surface_model = SUEWS``. The CUDA build keeps the ERF
+atmosphere on the device. Every 300 s each MPI rank gathers the
+near-surface forcing, copies one batch to the host, calls the external
+SUEWS library on the CPU and copies the results back to the device.
+ERF applies the held fluxes on the device between exchanges. The column
+states and the checkpoint files remain on the host. Diagnostic text
+requires an extra transfer.
+
+Start with the CPU build, library prefix and shell variables from
+:ref:`the tower tutorial <SUEWSLondon>`. Use an NVIDIA compute node with
+one visible GPU for this test. Match the compiler and CUDA toolkit to
+the host. Set ``arch=80`` for an A100 or ``arch=90`` for an H100 or GH200.
+On an Arm host, rebuild the library and its dependencies for AArch64
+using the same source revisions. Keep the two ERF build trees separate.
+
+.. code-block:: bash
+
+   arch=80
+   gpu_case=Exec/RegTests/SUEWS
+   GPU_EXE="$RUN/cuda/Exec/erf_exec"
+   nc="-DNETCDF_INCLUDES=$inc -DNETCDF_LIBRARIES_C=$lib/libnetcdf.so"
+   flags="-DERF_ENABLE_CUDA=ON -DAMReX_CUDA_ARCH=$arch -DCMAKE_CUDA_ARCHITECTURES=$arch"
+   make -C "$ADAPTER" example SUEWS_ROOT="$SRC"
+   make -C "$gpu_case" BUILD="$RUN/cuda" SUEWS_ROOT="$PREFIX" NETCDF=ON \
+       CMAKE_FLAGS="$nc $flags -DERF_ENABLE_TINY_PROFILE=ON"
+   make -C "$gpu_case" check-accelerator EXE="$EXE" GPU_EXE="$GPU_EXE" \
+       KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/compare-cuda"
+
+The check requires a CUDA initialisation message. It compares both
+backends on a flat site map and on a fitted mesh with rain, exercises
+the feedback switch and restarts the CUDA case halfway through a land
+interval. It uses one MPI rank with multiple boxes. See the
+`test description <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS#nvidia-gpu-execution>`_
+for tolerances and profiling options.
+
+For London, reuse the prepared regional inputs from the previous
+section. Set the launcher to the one required by the site. Keep a
+separate run directory so both sets of NetCDF files remain available.
+
+.. code-block:: bash
+
+   make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
+       RUN="$WORK/cuda/mapped-true" MINUTES=30
+
+The output variables, units and exchange clock are identical on the two
+backends. Compare the same grid, duration and output frequency. Include
+start-up and file writes when measuring turnaround. A single GPU can
+spend much of a small case waiting for host calls, synchronisation and
+I/O. The library timing alone cannot predict the speed of the full run.
+
 When updating SUEWS
 -------------------
 
@@ -446,7 +502,9 @@ bridge, the resolved YAML or the native state may require adapter changes
 even if the C interface stays the same. ERF checks the library's ABI
 version at start-up. For incompatible changes to the C functions or
 records, increment both ``ERF_SUEWS_ABI`` and the version returned by
-``erf_suews_abi_version()``.
+``erf_suews_abi_version()``. The optional batch entry point preserves the
+scalar ABI and uses the same state. Keep the installed header and shared
+library from the same build.
 
 When testing a new revision, change the adapter's ``SUEWS_REVISION`` file.
 The library build and both regression cases read the same revision.

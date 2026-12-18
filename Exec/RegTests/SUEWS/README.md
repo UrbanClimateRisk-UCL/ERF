@@ -76,6 +76,57 @@ advance the library. The `none` run selects ERF's null land surface. The
 `resumed` process reads `on/chk00225` during rain at 450 s. Deliberately
 invalid cases must fail with the expected diagnostic.
 
+## NVIDIA GPU execution
+
+ERF uses AMReX for the atmospheric update, extraction of near-surface
+weather, and application of heat, water and momentum. Every 300 s each MPI
+rank gathers its columns into one persistent buffer. It copies these inputs
+to pinned host memory, advances the external library on the CPU, then
+copies a compact set of results back to the device. Diagnostic text
+(`erf.suews.diagnostics=true`) requests an extra copy. The coupling
+never transfers the three-dimensional atmosphere to the host.
+NetCDF output and checkpoints have their own I/O costs.
+
+Use the same installed library for both builds. Rebuild it from the pinned
+source when the **host** architecture changes, for example from x86-64
+to AArch64. A100 uses CUDA target 80 and H100 or GH200 uses target 90.
+The example below selects the target explicitly so configuration can run
+on a build host without a visible GPU. Use compatible C++, CUDA, MPI and
+parallel NetCDF installations. The comparison also needs NumPy, netCDF4
+and PyYAML. Run the check on a compute node with one visible NVIDIA GPU.
+
+```bash
+arch=80
+nc="-DNETCDF_INCLUDES=$(nc-config --includedir) -DNETCDF_LIBRARIES_C=$(nc-config --libdir)/libnetcdf.so"
+make -C "$case_dir" BUILD="$work/cpu" SUEWS_ROOT="$prefix" NETCDF=ON \
+    CMAKE_FLAGS="$nc -DERF_ENABLE_TINY_PROFILE=ON"
+make -C "$case_dir" BUILD="$work/cuda" SUEWS_ROOT="$prefix" NETCDF=ON \
+    CMAKE_FLAGS="$nc -DERF_ENABLE_TINY_PROFILE=ON -DERF_ENABLE_CUDA=ON -DAMReX_CUDA_ARCH=$arch -DCMAKE_CUDA_ARCHITECTURES=$arch"
+make -C "$case_dir" check-accelerator KCL="$kcl" \
+    EXE="$work/cpu/Exec/erf_exec" GPU_EXE="$work/cuda/Exec/erf_exec" \
+    OUTPUT="$work/compare-cuda"
+```
+
+The test runs the mapped sounding and a separate Metgrid case with rain,
+terrain and multiple boxes on one MPI rank. It requires the CUDA start-up
+message and uses device memory with managed allocation disabled. It checks
+the forcing, fluxes and atmospheric response, switches feedback off, and
+restarts during an unfinished exchange. The [test](check_accelerator.py)
+sets an absolute floor for each continuous field and a relative tolerance
+of 10⁻⁸ for short CPU versus GPU comparisons. It requires matching clocks,
+site identities and metadata, and exact continuation of the CUDA run.
+Use fresh output directories. Pass `RRTMGP=ON` to both builds and the
+check to test interactive radiation with the additional dependencies above.
+
+Use `tiny_profiler.print_threshold=0` to see the full timing breakdown.
+`SuewsSurface::exchange` includes `gather`, `forcingToHost`, `prepare`,
+`library`, `validate`, `fluxesToDevice` and `publish`.
+`SuewsSurface::apply_fluxes` runs on atmospheric steps. Asynchronous
+device work can be charged to a later synchronisation. Compare elapsed
+times for identical domains, output schedules and simulated durations.
+Do not add nested timers or interpret the [standalone library benchmark](../SUEWS_Cost)
+as end-to-end speed.
+
 ## Forcing and feedback
 
 The 4 × 4 × 8 periodic test has 80 m layers and a moist lower layer with a
@@ -99,8 +150,8 @@ combined. See the [tower experiments](../SUEWS_UK/README.md).
 
 Set `erf.land_surface_model=SUEWS`. Use one all-land, fully compressible
 level with full-height boxes, an unforced bottom SlipWall and end-of-step
-microphysics. Separate building or forest drag, MOST, GPU execution and
-single precision are unsupported. Start on a UTC five-minute boundary and
+microphysics. Separate building or forest drag, MOST, single precision, HIP and
+SYCL are unsupported. Start on a UTC five-minute boundary and
 choose a constant `erf.fixed_dt` dividing 300 s. A shortened last step is
 rejected. A partial interval can be checkpointed.
 
@@ -118,7 +169,7 @@ a path with one `{grid_id}` placeholder. Each column has independent
 state even if multiple cells select the same ID. The ERF side reads
 and distributes the static map. The library has no ERF grid dependency.
 
-After each 300 s the host averages the opposing staggered velocities.
+After each 300 s ERF averages the opposing staggered velocities.
 On the fitted mesh it interpolates wind components, temperature, pressure
 and mixing ratio in physical height before computing wind speed and humidity.
 The flat case uses bottom-cell values directly. ERF's moist equation

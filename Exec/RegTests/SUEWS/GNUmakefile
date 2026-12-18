@@ -38,6 +38,11 @@ check-metgrid:
 	$(PYTHON) check_metgrid.py "$(EXE)" "$(KCL)" "$(OUTPUT)" \
 	  $(if $(filter ON,$(RRTMGP)),--rrtmgp "$(ERF)/Submodules/RRTMGP")
 
+.PHONY: check-accelerator
+check-accelerator:
+	$(PYTHON) check_accelerator.py --cpu "$(EXE)" --gpu "$(GPU_EXE)" --yaml "$(KCL)" \
+	  --output "$(OUTPUT)" $(if $(filter ON,$(RRTMGP)),--rrtmgp "$(ERF)/Submodules/RRTMGP")
+
 .PHONY: ranks
 ranks:
 	$(PYTHON) ranks.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
