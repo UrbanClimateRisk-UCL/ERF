@@ -56,10 +56,14 @@ private:
     amrex::Geometry surface;
     using Column = std::pair<int,int>;
     using Context = std::unique_ptr<void, decltype(&erf_suews_destroy)>;
-    std::map<Column, Context> columns;
+    struct ColumnState {
+        int grid_id;
+        Context context;
+    };
+    std::map<Column, ColumnState> columns;
     amrex::MultiFab drag;
     amrex::Vector<amrex::Real> prescribed_sw, prescribed_lw, prescribed_rain;
-    std::string yaml;
+    std::string yaml, grid_file;
     std::time_t epoch{};
     int grid_id{}, steps{}, stride{}, offset{};
     double dt{}, dz{}, cp{}, height{};

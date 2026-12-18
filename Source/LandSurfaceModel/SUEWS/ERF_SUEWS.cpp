@@ -2,13 +2,19 @@
 #include <ERF_EOS.H>
 #include <ERF_EpochTime.H>
 #include <ERF_MicrophysicsUtils.H>
+#ifdef ERF_USE_NETCDF
+#include <ERF_NCInterface.H>
+#endif
+#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Print.H>
 #include <AMReX_VisMF.H>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 using namespace amrex;
 
@@ -49,6 +55,69 @@ void check_call (int status, const char* op, int i, int j, const char* error)
     if (status != 0) {
         Abort(std::string("SUEWS ") + op + " failed at " + column_id(i,j) + ": " + error);
     }
+}
+
+// Read the global raster once. It is only needed while assigning local columns.
+std::vector<int> read_grid_ids (const std::string& path, const Box& domain)
+{
+#ifdef ERF_USE_NETCDF
+    const std::size_t nx = domain.length(0), ny = domain.length(1);
+    require(nx * ny <= INT_MAX, "grid_file exceeds MPI broadcast limit");
+    std::vector<int> ids(nx * ny);
+    if (ParallelDescriptor::IOProcessor()) {
+        Print() << "Reading SUEWS grid_file " << path << "\n";
+        const auto file = ncutils::NCFile::open(path);
+        const std::string label = path + ": suews_grid_id ";
+        require(file.has_var("suews_grid_id"), label + "variable is missing");
+        const auto var = file.var("suews_grid_id");
+        int dims[2];
+        require(var.ndim() == 2 && file.has_dim("y") && file.has_dim("x") &&
+                nc_inq_vardimid(var.ncid, var.varid, dims) == NC_NOERR &&
+                dims[0] == file.dim("y").dimid && dims[1] == file.dim("x").dimid,
+                label + "must have dimensions (y,x) in that order");
+        require(file.dim("y").len() == ny && file.dim("x").len() == nx,
+                label + "must match global (y,x) shape (" + std::to_string(ny) + "," +
+                std::to_string(nx) + ")");
+        nc_type type;
+        require(nc_inq_vartype(var.ncid, var.varid, &type) == NC_NOERR &&
+                (type == NC_BYTE || type == NC_UBYTE || type == NC_SHORT || type == NC_USHORT ||
+                 type == NC_INT || type == NC_UINT || type == NC_INT64 || type == NC_UINT64),
+                label + "must be an integer variable");
+        require(!var.has_attr("scale_factor") && !var.has_attr("add_offset"),
+                label + "must contain unscaled site IDs");
+
+        // Read sentinels as doubles so attributes outside the adapter's int
+        // range are harmless. All usable IDs are exactly representable.
+        std::vector<double> missing;
+        if (var.has_attr("missing_value")) { var.get_attr("missing_value", missing); }
+        if (var.has_attr("_FillValue")) {
+            std::vector<double> fill;
+            var.get_attr("_FillValue", fill);
+            require(fill.size() == 1, label + "requires a scalar _FillValue");
+            missing.push_back(fill.front());
+        } else {
+            // Only these default fill codes lie in the positive int range.
+            if (type == NC_UBYTE) { missing.push_back(NC_FILL_UBYTE); }
+            if (type == NC_USHORT) { missing.push_back(NC_FILL_USHORT); }
+        }
+        const int status = nc_get_var_int(var.ncid, var.varid, ids.data());
+        require(status == NC_NOERR, label + "cannot read as int: " + nc_strerror(status));
+        for (std::size_t p = 0; p < ids.size(); ++p) {
+            if (ids[p] <= 0 || std::find(missing.begin(), missing.end(), ids[p]) != missing.end()) {
+                Abort("SUEWS: " + label + "invalid or missing ID " + std::to_string(ids[p]) +
+                      " at " + column_id(domain.smallEnd(0) + static_cast<int>(p % nx),
+                                         domain.smallEnd(1) + static_cast<int>(p / nx)));
+            }
+        }
+    }
+    ParallelDescriptor::Bcast(ids.data(), static_cast<int>(ids.size()),
+                              ParallelDescriptor::IOProcessorNumber());
+    return ids;
+#else
+    amrex::ignore_unused(path, domain);
+    Abort("SUEWS: erf.suews.grid_file requires a NetCDF-enabled ERF build");
+    return {};
+#endif
 }
 }
 
@@ -120,7 +189,14 @@ void SuewsSurface::Define (SolverChoice& sc)
         require(closed, "set erf.kessler_closed_rain_top = true to avoid spurious rain inflow");
         require(!pp.contains("rain_mm"), "cannot prescribe rain with active sedimentation");
     }
-    pp.get("grid_id", grid_id);
+    require(pp.contains("grid_id") != pp.contains("grid_file"),
+            "set exactly one of erf.suews.grid_id and erf.suews.grid_file");
+    if (pp.contains("grid_file")) {
+        pp.get("grid_file", grid_file);
+        require(!grid_file.empty(), "empty erf.suews.grid_file");
+    } else {
+        pp.get("grid_id", grid_id);
+    }
     pp.get("feedback", feedback);
     pp.query("diagnostics", diagnostics);
     erf.get("fixed_dt", dt);
@@ -200,23 +276,62 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
         fields[Albedo].setVal(a);
     }
 
-    for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
-        LoopOnCpu(mfi.validbox(), [&](int i, int j, int) {
-            char error[1024]{};
-            Context ctx(erf_suews_create(yaml.c_str(), grid_id, interval, error, sizeof error),
-                        erf_suews_destroy);
-            check_call(!ctx, "create", i, j, error);
-            ErfSuewsMetadata meta{};
-            check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
-                       "metadata", i, j, error);
-            require(std::abs(meta.height_m - height) < 1.e-8,
-                    "height differs from selected YAML site");
-            require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
-                    "UTC offset differs from selected YAML site");
-            columns.emplace(Column{i,j}, std::move(ctx));
-        });
+    auto create_column = [&](int i, int j, int id, const std::string& path) {
+        char error[1024]{};
+        Context ctx(erf_suews_create(path.c_str(), id, interval, error, sizeof error),
+                    erf_suews_destroy);
+        if (!ctx) {
+            Abort("SUEWS create failed at " + column_id(i,j) + " for grid " +
+                  std::to_string(id) + " in " + path + ": " + error);
+        }
+        ErfSuewsMetadata meta{};
+        check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
+                   "metadata", i, j, error);
+        require(std::abs(meta.height_m - height) < 1.e-8,
+                "height differs from selected YAML site " + std::to_string(id));
+        require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
+                "UTC offset differs from selected YAML site " + std::to_string(id));
+        columns.emplace(Column{i,j}, ColumnState{id, std::move(ctx)});
+    };
+
+    if (grid_file.empty()) {
+        for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
+            LoopOnCpu(mfi.validbox(), [&](int i, int j, int) {
+                create_column(i, j, grid_id, yaml);
+            });
+        }
+    } else {
+        const std::string token = "{grid_id}";
+        const auto pos = yaml.find(token);
+        auto literal = yaml;
+        if (pos != std::string::npos) { literal.erase(pos, token.size()); }
+        require(literal.find_first_of("{}") == std::string::npos,
+                "erf.suews.yaml must be a shared path or contain a single {grid_id} token");
+
+        // Group creates so the adapter can reuse its most recently parsed
+        // site. Each coordinate still owns a separate evolving context.
+        const Box& global = geom.Domain();
+        const auto ids = read_grid_ids(grid_file, global);
+        std::map<int, std::vector<Column>> local;
+        for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
+            LoopOnCpu(mfi.validbox(), [&](int i, int j, int) {
+                // File row zero is south, column zero west. x varies fastest.
+                const int p = (j - global.smallEnd(1))*global.length(0) + (i - global.smallEnd(0));
+                local[ids[p]].emplace_back(i, j);
+            });
+        }
+        for (const auto& [id, cells] : local) {
+            auto path = yaml;
+            if (pos != std::string::npos) { path.replace(pos, token.size(), std::to_string(id)); }
+            for (const auto& [i,j] : cells) {
+                create_column(i, j, id, path);
+                // Keep SUEWS_EXCHANGE rows unchanged. Site selection is static.
+                if (diagnostics) { AllPrint() << "SUEWS_SITE " << i << ' ' << j << ' ' << id << '\n'; }
+            }
+        }
     }
-    Print() << "SUEWS grid " << grid_id << ", z = " << height
+    Print() << "SUEWS grid " << (grid_file.empty() ? std::to_string(grid_id) : grid_file)
+            << ", z = " << height
             << " m, steps per interval = " << stride << ", feedback = " << feedback << "\n";
 }
 
@@ -362,7 +477,8 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
 
             ErfSuewsFlux out{};
             char error[1024]{};
-            const int rc = erf_suews_step(columns.at({i,j}).get(), &in, &out, error, sizeof error);
+            const auto& column = columns.at({i,j});
+            const int rc = erf_suews_step(column.context.get(), &in, &out, error, sizeof error);
             check_call(rc, "step", i, j, error);
             for (double value : {out.qh, out.qe, out.qs, out.qn, out.qf, out.evap_mm, out.runoff_mm,
                                  out.tsurf_c, out.albedo, out.z0m, out.zdm, out.ustar, out.lw_up, out.sw_up}) {
@@ -384,7 +500,7 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
                 out.qh, out.qe, out.evap_mm, out.ustar, out.tsurf_c, out.albedo,
                 a[HeatAdded](i,j,k), a[WaterAdded](i,j,k), rt, s(i,j,k,RhoQ1_comp),
                 cumulative, out.qn, out.qf, out.qs, out.runoff_mm, out.sw_up, out.lw_up,
-                double(n)*interval, double(grid_id), height, double(feedback),
+                double(n)*interval, double(column.grid_id), height, double(feedback),
                 a[HeatAdded](i,j,k)/interval, out.z0m, out.zdm, skin
             };
             static_assert(std::size(row) == n_exchange);
@@ -416,7 +532,9 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
 }
 
 // The adapter verifies the YAML digest, grid, version and native state. Bind
-// that state to this host clock, geometry and coupling mode as well.
+// that state to this host clock, geometry and coupling mode as well. Mapped
+// runs leave the uniform grid_id slot at zero. Each i_j.json binds the actual
+// ID and YAML bytes even before the first exchange, independent of MPI layout.
 std::string SuewsSurface::restart_header (int version) const
 {
     std::ostringstream os;
@@ -433,11 +551,11 @@ std::string SuewsSurface::restart_header (int version) const
 
 void SuewsSurface::Write_Lsm_Restart (const std::string& dir) const
 {
-    for (const auto& [ij, ctx] : columns) {
+    for (const auto& [ij, column] : columns) {
         const auto [i,j] = ij;
         const auto path = dir + "/" + column_id(i,j) + ".json";
         char error[1024]{};
-        check_call(erf_suews_save(ctx.get(), path.c_str(), error, sizeof error),
+        check_call(erf_suews_save(column.context.get(), path.c_str(), error, sizeof error),
                    "save", i, j, error);
     }
     VisMF::Write(snapshot, dir + "/Exchange");
@@ -466,11 +584,11 @@ void SuewsSurface::Read_Lsm_Restart (const std::string& dir, int host_step)
                 "invalid applied-flux status");
         VisMF::Read(snapshot, dir + "/Exchange");
     }
-    for (const auto& [ij, ctx] : columns) {
+    for (const auto& [ij, column] : columns) {
         const auto [i,j] = ij;
         const auto path = dir + "/" + column_id(i,j) + ".json";
         char error[1024]{};
-        check_call(erf_suews_load(ctx.get(), path.c_str(), error, sizeof error),
+        check_call(erf_suews_load(column.context.get(), path.c_str(), error, sizeof error),
                    "load", i, j, error);
     }
     Print() << "Restored SUEWS columns after " << steps << " atmospheric steps\n";
