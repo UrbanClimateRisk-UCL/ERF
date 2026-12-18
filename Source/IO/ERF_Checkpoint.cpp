@@ -957,7 +957,9 @@ ERF::ReadCheckpointFile ()
                     });
                 }
             }
+            lsm.Validate_LandMask(lev, lmask_lev[lev][0].get());
         } else {
+            lsm.Validate_LandMask(lev, nullptr);
             lmask_lev[lev][0]->setVal(solverChoice.is_land[lev]);
             lmask_lev[lev][0]->FillBoundary(geom[lev].periodicity());
         }

@@ -69,6 +69,10 @@ class NullSurf {
         Advance(dt_advance);
     }
 
+    // A file-backed mask is only available after the scheme is initialised.
+    // A null argument denotes a missing mask, before any host fallback.
+    virtual void Lsm_Validate_LandMask (const amrex::iMultiFab*) const {}
+
     virtual const LandSurfaceExchange*
     Lsm_Exchange () const { return nullptr; }
 

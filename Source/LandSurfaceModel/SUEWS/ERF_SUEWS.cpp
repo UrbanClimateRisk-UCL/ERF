@@ -6,6 +6,7 @@
 #include <ERF_NCInterface.H>
 #endif
 #include <AMReX_ParallelDescriptor.H>
+#include <ERF_TerrainMetrics.H>
 #include <AMReX_Print.H>
 #include <AMReX_VisMF.H>
 #include <algorithm>
@@ -35,7 +36,9 @@ constexpr const char* exchange_names[] = {
 };
 constexpr int n_exchange = std::size(exchange_names);
 constexpr int trace_size = 24;
-constexpr int restart_version = 3;
+constexpr int flat_restart_version = 3;
+constexpr int metgrid_restart_version = 4;
+enum TerrainField { BottomDepth, UpperWeight, NumTerrainFields };
 constexpr double minimum_wind = 0.01; // Lower bound of the SuPy forcing registry
 constexpr double emissivity = 0.98; // ERF_Radiation default for absent sfc_emis
 constexpr double stefan_boltzmann = 5.670374419e-8;
@@ -155,19 +158,37 @@ void SuewsSurface::Define (SolverChoice& sc)
 #if defined(AMREX_USE_GPU) || defined(AMREX_USE_FLOAT)
     Abort("SUEWS requires a double precision CPU build");
 #endif
-    require(sc.mesh_type == MeshType::ConstantDz && sc.terrain_type == TerrainType::None &&
-            sc.buildings_type == BuildingsType::None && !sc.do_forest_drag &&
-            sc.is_land[0] == 1 && !sc.anelastic[0] && !sc.fixed_density[0],
-            "requires flat, fully compressible, all-land columns without separate canopy drag");
-    require(sc.init_type != InitType::WRFInput && sc.init_type != InitType::Metgrid &&
-            sc.init_type != InitType::NCFile, "file-based land masks are unsupported");
+    ParmParse wall("zlo"), erf("erf"), pp("erf.suews");
+    const bool land_columns = sc.buildings_type == BuildingsType::None && !sc.do_forest_drag &&
+                              sc.is_land[0] == 1 && !sc.anelastic[0] && !sc.fixed_density[0];
+    metgrid = sc.init_type == InitType::Metgrid;
+    if (metgrid) {
+        require(land_columns && sc.terrain_type == TerrainType::StaticFittedMesh &&
+                sc.mesh_type == MeshType::VariableDz,
+                "Metgrid requires static fitted terrain and fully compressible all-land columns "
+                "without separate canopy drag");
+        int width = 0, planes = 0;
+        bool real_bcs = true;
+        erf.query("real_width", width);
+        erf.query("input_bndry_planes", planes);
+        erf.query("use_real_bcs", real_bcs);
+        require(sc.use_real_bcs && real_bcs && width > 0 && planes == 0,
+                "use Metgrid lateral forcing with erf.real_width > 0 and no input boundary planes");
+        require(sc.moisture_type == MoistureType::Kessler && !sc.if_use_most &&
+                !sc.use_rotate_surface_flux, "Metgrid requires Kessler without MOST or flux rotation");
+    } else {
+        require(sc.mesh_type == MeshType::ConstantDz && sc.terrain_type == TerrainType::None &&
+                land_columns,
+                "requires flat, fully compressible, all-land columns without separate canopy drag");
+        require(sc.init_type != InitType::WRFInput && sc.init_type != InitType::NCFile,
+                "file-based land masks are unsupported");
+    }
     require((sc.moisture_type == MoistureType::Kessler ||
              sc.moisture_type == MoistureType::Kessler_NoRain) &&
             !sc.moisture_tight_coupling, "requires end-of-step Kessler microphysics");
     cp = sc.c_p;
     require(cp > 0 && std::isfinite(cp), "invalid dry-air heat capacity");
 
-    ParmParse wall("zlo"), erf("erf"), pp("erf.suews");
     std::string bc;
     wall.get("type", bc);
     require(amrex::toLower(bc) == "slipwall" && !wall.contains("theta") &&
@@ -240,13 +261,28 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
                          const Geometry&, Vector<BCRec>&, IntVect&, const Real&,
                          Vector<Vector<std::string>>&)
 {
-    require(lev == 0 && geom.isPeriodic(0) && geom.isPeriodic(1) && !geom.isPeriodic(2),
-            "requires one level with horizontal periodicity only");
+    if (metgrid) {
+        require(lev == 0 && !geom.isPeriodic(0) && !geom.isPeriodic(1) && !geom.isPeriodic(2),
+                "Metgrid requires one nonperiodic level");
+        require(geom.Domain().smallEnd(2) == 0 && geom.Domain().length(2) >= 2,
+                "Metgrid requires atmospheric layers 0 and 1");
+        // Every interior velocity face needs two valid columns, even across boxes.
+        require(cons.boxArray().minimalBox() == geom.Domain() &&
+                cons.boxArray().numPts() == geom.Domain().numPts(),
+                "Metgrid requires complete coverage of the atmospheric domain");
+    } else {
+        require(lev == 0 && geom.isPeriodic(0) && geom.isPeriodic(1) && !geom.isPeriodic(2),
+                "requires one level with horizontal periodicity only");
+    }
     dz = geom.CellSize(2);
     ParmParse pp("erf.suews");
     pp.get("height", height);
-    require(height > 0 && std::abs(height - dz/2) < 1.e-8,
-            "YAML forcing height must match the bottom cell centre (dz/2)");
+    if (metgrid) {
+        require(height > 0 && std::isfinite(height), "invalid measurement height above ground");
+    } else {
+        require(height > 0 && std::abs(height - dz/2) < 1.e-8,
+                "YAML forcing height must match the bottom cell centre (dz/2)");
+    }
     require(columns.empty(), "regridding unsupported");
     BoxList slabs = cons.boxArray().boxList();
     for (auto& b : slabs) {
@@ -255,6 +291,7 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
     }
     BoxArray ba(std::move(slabs));
     RealBox domain = geom.ProbDomain();
+    // Nominal slab for AMReX surface output only. Physical depths come from z_phys_nd.
     domain.setHi(2, domain.lo(2) + dz);
     surface.define(ba.minimalBox(), domain, geom.Coord(), geom.isPeriodic());
     for (auto& field : fields) {
@@ -335,12 +372,62 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
             << " m, steps per interval = " << stride << ", feedback = " << feedback << "\n";
 }
 
+void SuewsSurface::Lsm_Validate_LandMask (const iMultiFab* mask) const
+{
+    if (metgrid) {
+        require(mask && mask->min(0) == 1 && mask->max(0) == 1,
+                "Metgrid requires LANDMASK = 1 everywhere. Represent inland water in SUEWS fractions.");
+    }
+}
+
+void SuewsSurface::init_terrain (const MultiFab& cons, const MultiFab& z_phys_nd)
+{
+    require(z_phys_nd.isDefined() && z_phys_nd.nComp() == 1 &&
+            z_phys_nd.boxArray() == convert(cons.boxArray(), IntVect(1,1,1)) &&
+            z_phys_nd.DistributionMap() == cons.DistributionMap(),
+            "expected nodal heights on the atmospheric grid");
+    terrain.define(drag.boxArray(), drag.DistributionMap(), NumTerrainFields, IntVect(1,1,0));
+    for (MFIter mfi(terrain); mfi.isValid(); ++mfi) {
+        const auto z = z_phys_nd.const_array(mfi);
+        const auto metric = terrain.array(mfi);
+        // A positive mean depth alone can hide a crossed pair of grid surfaces.
+        Box nodes = surroundingNodes(mfi.validbox());
+        nodes.setBig(2,0);
+        LoopOnCpu(nodes, [&](int i, int j, int k) {
+            if (!(z(i,j,k) < z(i,j,k+1) && z(i,j,k+1) < z(i,j,k+2))) {
+                Abort("SUEWS: non-increasing near-surface heights at node " + column_id(i,j));
+            }
+        });
+        LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+            // ERF's four-node face means give volume per unit plan area
+            // (detJ * nominal dz) directly in metres, even on a slope.
+            const Real ground = Compute_Z_AtWFace(i,j,k,z);
+            const Real top = Compute_Z_AtWFace(i,j,k+1,z);
+            const Real depth = top - ground;
+            const Real above = Compute_Z_AtWFace(i,j,k+2,z) - top;
+            const Real z0 = depth/2;
+            const Real z1 = depth + above/2;
+            if (!(depth > 0 && above > 0 && std::isfinite(z1) &&
+                  z0 <= height && height <= z1)) {
+                std::ostringstream msg;
+                msg << std::setprecision(17) << "invalid layers or unbracketed measurement height at "
+                    << column_id(i,j) << ": centres " << z0 << ", " << z1
+                    << " m AGL, requested " << height << " m AGL";
+                Abort("SUEWS: " + msg.str());
+            }
+            metric(i,j,k,BottomDepth) = depth;
+            metric(i,j,k,UpperWeight) = (height - z0) / (z1 - z0);
+        });
+    }
+    terrain.FillBoundary(surface.periodicity());
+}
+
 // Operator split after microphysics. The exchange at t supplies the fluxes for
 // (t,t+300], so no atmospheric step consumes a future rain accumulation.
 void SuewsSurface::Advance_With_State (const int&, MultiFab& cons, MultiFab& u, MultiFab& v,
                                        MultiFab*, MultiFab*, const SurfacePrecipAccumulationSources& rain,
                                        const Real& elapsed, const Real& step_dt, const int& nstep,
-                                       const bool, const MultiFab*)
+                                       const bool, const MultiFab* z_phys_nd)
 {
     BL_PROFILE("SuewsSurface::Advance");
     require(nstep == steps && std::abs(step_dt - dt) < 1.e-12 &&
@@ -349,6 +436,11 @@ void SuewsSurface::Advance_With_State (const int&, MultiFab& cons, MultiFab& u, 
     require(prescribed_rain.empty() ? (rain.rain.accum && rain.rain.native_to_kg_m2 > 0)
                                     : !rain.rain.accum,
             "exactly one precipitation source is required");
+
+    if (metgrid && !terrain.isDefined()) {
+        require(z_phys_nd != nullptr, "missing Metgrid nodal heights");
+        init_terrain(cons, *z_phys_nd);
+    }
 
     applied = feedback && steps >= stride;
     if (applied) { apply_fluxes(cons, u, v); }
@@ -367,6 +459,7 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
         const auto x = u.const_array(mfi);
         const auto y = v.const_array(mfi);
         const auto d = drag.array(mfi);
+        const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
         const auto qh = fields[QH].const_array(mfi);
         const auto evap = fields[Evap].const_array(mfi);
         const auto us = fields[Ustar].const_array(mfi);
@@ -375,23 +468,24 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
         const auto heat = fields[HeatAdded].array(mfi);
         const auto water = fields[WaterAdded].array(mfi);
         LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
+            const Real depth = metgrid ? metric(i,j,k,BottomDepth) : dz;
             const Real rho = s(i,j,k,Rho_comp);
             Real& rt = s(i,j,k,RhoTheta_comp);
             Real& rv = s(i,j,k,RhoQ1_comp);
             require(rho > 0 && rt > 0 && rv >= 0, "invalid state before surface forcing");
             const Real exner = getExnergivenRTh(rt, R_d/cp, rv/rho);
             const Real old_rt = rt, old_rv = rv;
-            rt += dt * qh(i,j,k) / (dz * cp * exner);
-            rv += dt * evap(i,j,k) / (dz * interval);
+            rt += dt * qh(i,j,k) / (depth * cp * exner);
+            rv += dt * evap(i,j,k) / (depth * interval);
             require(rt > 0 && rv >= 0 && std::isfinite(rt + rv),
                     "surface forcing exhausted bottom cell heat or vapour");
             // Measure the actual conserved-state increments, including rounding.
-            heat(i,j,k) += (rt - old_rt) * dz * cp * exner;
-            water(i,j,k) += (rv - old_rv) * dz;
+            heat(i,j,k) += (rt - old_rt) * depth * cp * exner;
+            water(i,j,k) += (rv - old_rv) * depth;
             // ERF reports conservative fluxes from the step just taken,
             // before the next exchange can replace the held QH and Evap.
-            applied_rt(i,j,k) = (rt - old_rt) * dz / dt;
-            applied_rv(i,j,k) = (rv - old_rv) * dz / dt;
+            applied_rt(i,j,k) = (rt - old_rt) * depth / dt;
+            applied_rv(i,j,k) = (rv - old_rv) * depth / dt;
 
             const Real speed = 0.5 * std::hypot(x(i,j,k) + x(i+1,j,k), y(i,j,k) + y(i,j+1,k));
             d(i,j,k,0) = rho;
@@ -404,13 +498,23 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
     drag.FillBoundary(surface.periodicity());
     for (int dir = 0; dir < 2; ++dir) {
         MultiFab& vel = dir == 0 ? u : v;
+        Box face_domain = surroundingNodes(surface.Domain(), dir);
+        // realbdy_bc_bxs_xy imposes the outer normal faces. Only
+        // internal neighbours have filled drag and depth halos.
+        if (metgrid) { face_domain.grow(dir,-1); }
         for (MFIter mfi(drag); mfi.isValid(); ++mfi) {
             const auto d = drag.const_array(mfi);
+            const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
             const auto face = vel.array(mfi);
-            LoopOnCpu(surroundingNodes(mfi.validbox(), dir), [&](int i, int j, int k) {
+            const Box faces = surroundingNodes(mfi.validbox(), dir) & face_domain;
+            LoopOnCpu(faces, [&](int i, int j, int k) {
                 const int l = i - (dir == 0), m = j - (dir == 1);
-                const Real frac = (dt/dz) * (d(i,j,k,1) + d(l,m,k,1)) /
-                                             (d(i,j,k,0) + d(l,m,k,0));
+                // DiffusionSrcForMom averages adjacent detJ values. ERF's
+                // VelocityToMomentum averages the two densities separately.
+                const Real depth = metgrid
+                    ? 0.5 * (metric(i,j,k,BottomDepth) + metric(l,m,k,BottomDepth)) : dz;
+                const Real frac = (dt/depth) * (d(i,j,k,1) + d(l,m,k,1)) /
+                                                (d(i,j,k,0) + d(l,m,k,0));
                 require(frac >= 0 && frac <= 1, "unstable surface stress, reduce fixed_dt");
                 face(i,j,k) *= 1 - frac;
             });
@@ -438,6 +542,7 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
         const auto s = cons.const_array(mfi);
         const auto x = u.const_array(mfi);
         const auto y = v.const_array(mfi);
+        const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
         const auto rain = source.accum ? source.accum->const_array(mfi) : Array4<const Real>{};
         const auto result = completed.values.array(mfi);
         std::array<Array4<Real>, Count> a;
@@ -445,9 +550,29 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
         LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
             const Real rho = s(i,j,k,Rho_comp), rt = s(i,j,k,RhoTheta_comp);
             require(rho > 0 && rt > 0 && s(i,j,k,RhoQ1_comp) >= 0, "invalid atmospheric state");
-            const Real qv = s(i,j,k,RhoQ1_comp)/rho;
-            const Real temperature = getTgivenRandRTh(rho, rt, qv);
-            const Real hpa = getPgivenRTh(rt, qv) / 100;
+            Real qv = s(i,j,k,RhoQ1_comp)/rho;
+            Real temperature = getTgivenRandRTh(rho, rt, qv);
+            Real hpa = getPgivenRTh(rt, qv) / 100;
+            Real u_sum = x(i,j,k) + x(i+1,j,k);
+            Real v_sum = y(i,j,k) + y(i,j+1,k);
+            if (metgrid) {
+                const Real rho1 = s(i,j,k+1,Rho_comp), rt1 = s(i,j,k+1,RhoTheta_comp);
+                const Real rv1 = s(i,j,k+1,RhoQ1_comp);
+                require(rho1 > 0 && rt1 > 0 && rv1 >= 0 && std::isfinite(rho1 + rt1 + rv1),
+                        "invalid second-layer state at " + column_id(i,j));
+                const Real qv1 = rv1/rho1;
+                const Real weight = metric(i,j,k,UpperWeight);
+                const auto blend = [weight](Real lower, Real upper) {
+                    return (1 - weight) * lower + weight * upper;
+                };
+                // Interpolate primitive fields at fixed AGL before deriving RH
+                // and speed. The common 1/2 for both face sums is applied below.
+                temperature = blend(temperature, getTgivenRandRTh(rho1, rt1, qv1));
+                hpa = blend(hpa, getPgivenRTh(rt1, qv1) / 100);
+                qv = blend(qv, qv1);
+                u_sum = blend(u_sum, x(i,j,k+1) + x(i+1,j,k+1));
+                v_sum = blend(v_sum, y(i,j,k+1) + y(i,j+1,k+1));
+            }
             const Real rh = 100 * hpa * qv / ((1/RvoRd + qv) * erf_esatw(temperature));
             const Real cumulative = prescribed_rain.empty() ? rain(i,j,k) * source.native_to_kg_m2
                                       : a[RainBase](i,j,k) + prescribed_rain[n-1];
@@ -456,7 +581,7 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
             in.doy = date.tm_yday + 1;
             in.hour = date.tm_hour;
             in.minute = date.tm_min;
-            in.wind_ms = 0.5 * std::hypot(x(i,j,k) + x(i+1,j,k), y(i,j,k) + y(i,j+1,k));
+            in.wind_ms = 0.5 * std::hypot(u_sum, v_sum);
             // Regularise scalar forcing only. Face stresses still act on
             // the resolved velocity, so calm air acquires no momentum.
             if (in.wind_ms < minimum_wind) {
@@ -484,8 +609,11 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
                                  out.tsurf_c, out.albedo, out.z0m, out.zdm, out.ustar, out.lw_up, out.sw_up}) {
                 require(std::isfinite(value) && value != -999, "invalid adapter output at " + column_id(i,j));
             }
+            // Drag acts on layer 0. Its centre and the (higher or equal)
+            // measurement height must both clear displacement plus roughness.
+            const Real bottom_centre = (metgrid ? metric(i,j,k,BottomDepth) : dz) / 2;
             require(out.albedo >= 0 && out.albedo <= 1 && out.tsurf_c > -273.15 &&
-                    out.ustar >= 0 && out.z0m > 0 && out.zdm + out.z0m < dz/2,
+                    out.ustar >= 0 && out.z0m > 0 && out.zdm + out.z0m < bottom_centre,
                     "invalid surface properties or forcing below roughness height");
 
             // Snapshot the completed interval before resetting its integrals.
@@ -494,6 +622,7 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
             const double emitted = out.lw_up - (1 - emissivity)*in.lw_down;
             require(emitted > 0, "non-positive emitted longwave");
             const double skin = std::pow(emitted/(emissivity*stefan_boltzmann), 0.25);
+            // Applied integrals and conserved states are always for layer 0.
             const double row[] = {
                 in.wind_ms, in.rh_pct, in.tair_c, in.pressure_hpa,
                 in.rain_mm, in.sw_down, in.lw_down,
@@ -542,6 +671,10 @@ std::string SuewsSurface::restart_header (int version) const
        << steps << ' ' << stride << ' ' << epoch << ' '
        << grid_id << ' ' << feedback << ' ' << radiation << ' '
        << std::setprecision(17) << dz << ' ' << cp << ' ' << surface.Domain();
+    if (metgrid) {
+        os << " Metgrid StaticFittedMesh " << height << ' '
+           << surface.CellSize(0) << ' ' << surface.CellSize(1);
+    }
     if (version >= 3) {
         for (const auto& name : completed.names) { os << ' ' << name; }
         os << " applied_rhotheta applied_rhoqv";
@@ -562,7 +695,8 @@ void SuewsSurface::Write_Lsm_Restart (const std::string& dir) const
     ParallelDescriptor::Barrier();
     if (ParallelDescriptor::IOProcessor()) {
         std::ofstream os(dir + "/Header");
-        os << restart_header(restart_version) << '\n' << applied << '\n';
+        os << restart_header(metgrid ? metgrid_restart_version : flat_restart_version)
+           << '\n' << applied << '\n';
         os.close();
         require(os.good(), "cannot write restart header");
     }
@@ -574,12 +708,13 @@ void SuewsSurface::Read_Lsm_Restart (const std::string& dir, int host_step)
     std::ifstream is(dir + "/Header");
     std::string header;
     require(bool(std::getline(is, header)), "missing restart header");
-    if (header == restart_header(2)) {
+    if (!metgrid && header == restart_header(2)) {
         // Version 2 has exactly the same prognostic state but no output
         // snapshot. Leave diagnostics missing until the next update.
         Print() << "SUEWS legacy restart: no saved exchange diagnostics\n";
     } else {
-        require(header == restart_header(restart_version), "incompatible restart header");
+        require(header == restart_header(metgrid ? metgrid_restart_version : flat_restart_version),
+                "incompatible restart header");
         require((is >> applied) && (!applied || (feedback && steps > stride)),
                 "invalid applied-flux status");
         VisMF::Read(snapshot, dir + "/Exchange");

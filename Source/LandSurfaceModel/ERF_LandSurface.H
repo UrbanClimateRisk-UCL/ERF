@@ -122,6 +122,11 @@ public:
         return lev >= 0 && lev < int(m_lsm_model.size()) && m_lsm_model[lev] != nullptr;
     }
 
+    void Validate_LandMask (int lev, const amrex::iMultiFab* mask) const
+    {
+        if (Has_Model(lev)) { m_lsm_model[lev]->Lsm_Validate_LandMask(mask); }
+    }
+
     const LandSurfaceExchange*
     Get_Exchange (int lev) const
     {

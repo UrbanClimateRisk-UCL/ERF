@@ -90,7 +90,7 @@ jobs:
 
       - name: Check feedback, restart, rank changes and both output formats
         run: |
-          for target in check ranks check-output check-map; do
+          for target in check ranks check-output check-map check-metgrid; do
             make -C "$CASE_DIR" "$target" BUILD="$RUNNER_TEMP/build" \
                 KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUNNER_TEMP/$target"
           done

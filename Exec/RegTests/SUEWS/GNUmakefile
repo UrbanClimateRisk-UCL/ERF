@@ -33,6 +33,10 @@ check-output:
 check-map:
 	$(PYTHON) check_map.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
 
+.PHONY: check-metgrid
+check-metgrid:
+	$(PYTHON) check_metgrid.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
+
 .PHONY: ranks
 ranks:
 	$(PYTHON) ranks.py "$(EXE)" "$(KCL)" "$(OUTPUT)"

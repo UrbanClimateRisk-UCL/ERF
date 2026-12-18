@@ -108,6 +108,7 @@ ERF::init_from_metgrid (int lev)
         t_new[lev] = zero;
         t_old[lev] = -Real(1.e200);
 
+        lsm.Validate_LandMask(lev, nullptr);
         Print() << "Loaded boundaries from erfbdy, skipping met_em processing" << std::endl;
         return; // Skip the rest of met_em processing.
     }
@@ -437,6 +438,7 @@ ERF::init_from_metgrid (int lev)
             }
             lmask_lev[lev][itime]->FillBoundary(geom[lev].periodicity());
         }
+        lsm.Validate_LandMask(lev, flag_lmask ? lmask_lev[lev][itime].get() : nullptr);
 
         if (itime == 0) {
             lat_m[lev]    = std::make_unique<MultiFab>(ba2d[lev],dm,1,ngv);
