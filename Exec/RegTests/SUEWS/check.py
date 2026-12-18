@@ -218,10 +218,17 @@ erf.rrtmgp_file_path = ../coeff
 
     none = "erf.land_surface_model=None"
     run("none", none)
+    # Constant-dz microphysics must restore its sedimentation spacing even
+    # when there is no active land model. This checkpoint is mid-rain.
+    run("none_resumed", none, "erf.restart=../none/chk00225")
+    same_state(output / "none/chk00450", output / "none_resumed/chk00450", False)
+    print("No-LSM Kessler restart matches the uninterrupted case")
     if args.baseline:
         check("liberf_suews" not in subprocess.check_output(["ldd", args.baseline], text=True),
               "baseline must use a build without SUEWS")
         run("baseline", none, exe=args.baseline)
+        run("baseline_resumed", none, "erf.restart=../baseline/chk00225", exe=args.baseline)
+        same_state(output / "baseline/chk00450", output / "baseline_resumed/chk00450", False)
         same_state(output / "none/chk00450", output / "baseline/chk00450", False)
         print("Separate default build matches no-LSM control")
     off = exchanges(run("off", "erf.suews.feedback=false"))
