@@ -1,4 +1,5 @@
 #include <AMReX_GpuContainers.H>
+#include <AMReX_ParmParse.H>
 #include "ERF_Kessler.H"
 #include "ERF_IndexDefines.H"
 #include "ERF_EOS.H"
@@ -27,6 +28,7 @@ void Kessler::Init (const MultiFab& cons_in,
 {
     dt = dt_advance;
     m_geom = geom;
+    ParmParse("erf").query("kessler_closed_rain_top", m_closed_rain_top);
 
     m_z_phys_nd = z_phys_nd.get();
     m_detJ_cc   = detJ_cc.get();

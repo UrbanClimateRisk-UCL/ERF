@@ -14,6 +14,7 @@ using namespace amrex;
 void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
 {
     bool do_cond = m_do_cond;
+    const bool closed_rain_top = m_closed_rain_top;
     auto tabs    = mic_fab_vars[MicVar_Kess::tabs];
     auto domain  = m_geom.Domain();
     int k_lo = domain.smallEnd(2);
@@ -170,6 +171,10 @@ void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
                     const Real max_flux = donor_rho * donor_qp * donor_detJ / coef;
                     fz_array(i,j,k) = amrex::min(
                         kessler_precip_flux(face_state.rho, terminal_velocity, face_state.qp), max_flux);
+
+                    // A closed column has no donor above its top face. Preserve
+                    // the original extrapolation for existing configurations.
+                    if (closed_rain_top && k == k_hi + 1) { fz_array(i,j,k) = 0; }
 
                     if(k==k_lo){
                         // Surface accumulation stores the bottom-face precipitation mass per area
