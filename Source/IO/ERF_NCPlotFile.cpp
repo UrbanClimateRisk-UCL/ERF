@@ -4,17 +4,61 @@
 #include <string>
 #include <ctime>
 
+#include <AMReX_GpuContainers.H>
 #include <AMReX_Utility.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_ParallelContext.H>
 
 #include "ERF_Constants.H"
 #include "ERF_DataStruct.H"
+#include "ERF_EpochTime.H"
 #include "ERF_NCPlotFile.H"
 #include "ERF_NCInterface.H"
 #include "ERF_Plotfile2DSampledLevel.H"
 
 using namespace amrex;
+
+namespace {
+
+constexpr std::size_t coordinate_chunk = 256 * 1024;
+
+// Each I/O box spans complete xy planes or complete x rows in a single
+// plane. This gives one contiguous (z,y,x) write per box even when the
+// simulation tiles split x. Only the height component is redistributed.
+void
+write_physical_z (const ncutils::NCVar& z, const MultiFab& heights, const Box& domain)
+{
+    const int nx = domain.length(0);
+    const int ny = domain.length(1);
+    const int ranks = ParallelContext::NProcsSub();
+    const Long target = std::min<Long>(domain.numPts() / ranks, coordinate_chunk);
+    const Long rows = std::max<Long>(1, target / nx);
+    const int slab_y = static_cast<int>(std::min<Long>(ny, rows));
+    const int slab_z = static_cast<int>(std::max<Long>(1, rows / ny));
+    BoxArray slabs(domain);
+    slabs.maxSize(IntVect(nx, slab_y, slab_z));
+    MultiFab packed(slabs, DistributionMapping(slabs, ranks), 1, 0);
+    packed.ParallelCopy(heights, 0, 0, 1, 0, 0);
+
+#ifdef AMREX_USE_GPU
+    Gpu::PinnedVector<Real> host;
+#endif
+    for (MFIter mfi(packed); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.validbox();
+        const auto first = static_cast<std::size_t>(domain.index(bx.smallEnd()));
+        const auto count = static_cast<std::size_t>(bx.numPts());
+        const Real* data = packed[mfi].dataPtr();
+#ifdef AMREX_USE_GPU
+        // Gpu::copy is blocking. NetCDF can consume the buffer immediately.
+        host.resize(count);
+        Gpu::copy(Gpu::deviceToHost, data, data + count, host.data());
+        data = host.data();
+#endif
+        z.put(data, {first}, {count});
+    }
+}
+
+} // namespace
 
 void
 writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
@@ -29,8 +73,18 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                  const double& start_bdy_time,
                  const SolverChoice& solverChoice,
                  const Vector<Real>& zlevels_stag,
-                 const plotfile2d::NetCDFMetadata* metadata)
+                 const NCPlotFileMetadata& metadata)
 {
+    const auto* fields = metadata.fields_2d;
+    const auto* physical_z = metadata.physical_z;
+    if (physical_z) {
+        AMREX_ALWAYS_ASSERT(lev == 0 && plotMF.size() == 1 &&
+                            solverChoice.mesh_type == MeshType::VariableDz &&
+                            solverChoice.terrain_type == TerrainType::StaticFittedMesh);
+        AMREX_ALWAYS_ASSERT(physical_z->nComp() == 1 &&
+                            physical_z->boxArray() == plotMF[lev]->boxArray());
+    }
+
     //
     // Set the full IO path for NetCDF output
     //
@@ -99,13 +153,24 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
     ncf.def_var("y_grid", NC_DOUBLE, {np_name});
     ncf.def_var("z_grid", NC_DOUBLE, {np_name});
 
+    if (physical_z) {
+        ncf.var("x_grid").put_attr("units", "m");
+        ncf.var("y_grid").put_attr("units", "m");
+        const auto z = ncf.var("z_grid");
+        z.put_attr("units", "m");
+        z.put_attr("positive", "up");
+        z.put_attr("long_name", fields
+            ? "Terrain surface elevation above mean sea level at the bottom face centre"
+            : "Cell centre height above mean sea level");
+    }
+
     // The 2D writer supplies the same descriptors used by the AMReX
     // metadata sidecar. Ordinary 3D streams keep their existing schema.
-    AMREX_ALWAYS_ASSERT(!metadata || metadata->fields.size() == plot_var_names.size());
+    AMREX_ALWAYS_ASSERT(!fields || fields->size() == plot_var_names.size());
     for (int i = 0; i < plot_var_names.size(); i++) {
         ncf.def_var(plot_var_names[i], NC_DOUBLE, {nz_name, ny_name, nx_name});
-        if (metadata) {
-            const auto& field = metadata->fields[i];
+        if (fields) {
+            const auto& field = (*fields)[i];
             AMREX_ALWAYS_ASSERT(field.name == plot_var_names[i]);
             const auto var = ncf.var(field.name);
             var.put_attr("units", field.units);
@@ -137,7 +202,11 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
     // start_time is the existing boundary clock, which can be zero for a
     // dated idealised case. Keep it separate from the simulation origin.
     ncf.put_attr("start_time", std::vector<double>{start_bdy_time});
-    if (metadata) { ncf.put_attr("current_time_units", metadata->time_units); }
+    if (fields || physical_z) {
+        ncf.put_attr("current_time_units", metadata.dated
+            ? "seconds since " + getTimestamp(metadata.time_origin, "%Y-%m-%d %H:%M:%S UTC", false)
+            : "seconds");
+    }
     ncf.put_attr("CurrentLevel", std::vector<int>{lev});
 
     Real dx[AMREX_SPACEDIM];
@@ -189,9 +258,9 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
 
     // Coordinate vectors have the same flattened (z,y,x) order as the
     // fields below. AMReX box order and per-box origins are not grid indices.
-    // Divide this regular grid between ranks, irrespective of box ownership.
+    // Divide analytic coordinates between ranks, irrespective of box ownership.
     if (solverChoice.mesh_type == MeshType::ConstantDz ||
-        solverChoice.mesh_type == MeshType::StretchedDz) {
+        solverChoice.mesh_type == MeshType::StretchedDz || physical_z) {
         const auto rank = static_cast<std::size_t>(ParallelContext::MyProcSub());
         const auto ranks = static_cast<std::size_t>(ParallelContext::NProcsSub());
         const auto begin = num_pts * rank / ranks;
@@ -203,26 +272,29 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
         y.par_access(NC_INDEPENDENT);
         z.par_access(NC_INDEPENDENT);
 
+        if (physical_z) { write_physical_z(z, *physical_z, subdomain); }
+
         // Bound the working storage even for large single-rank 3D files.
-        constexpr std::size_t chunk = 256 * 1024;
-        const auto capacity = std::min(end - begin, chunk);
-        std::vector<Real> xc(capacity), yc(capacity), zc(capacity);
-        for (auto first = begin; first < end; first += chunk) {
-            const auto count = std::min(end - first, chunk);
+        const auto capacity = std::min(end - begin, coordinate_chunk);
+        std::vector<Real> xc(capacity), yc(capacity), zc(physical_z ? 0 : capacity);
+        for (auto first = begin; first < end; first += coordinate_chunk) {
+            const auto count = std::min(end - first, coordinate_chunk);
             for (std::size_t q = 0; q < count; ++q) {
                 const auto p = first + q;
                 const auto i = subdomain.smallEnd(0) + static_cast<int>(p % nx);
                 const auto j = subdomain.smallEnd(1) + static_cast<int>((p / nx) % ny);
-                const auto k = subdomain.smallEnd(2) + static_cast<int>((p / nx) / ny);
                 xc[q] = prob_lo[0] + dx[0] * (static_cast<Real>(i) + myhalf);
                 yc[q] = prob_lo[1] + dx[1] * (static_cast<Real>(j) + myhalf);
-                zc[q] = solverChoice.mesh_type == MeshType::StretchedDz
-                    ? myhalf * (zlevels_stag[k] + zlevels_stag[k+1])
-                    : prob_lo[2] + dx[2] * (static_cast<Real>(k) + myhalf);
+                if (!physical_z) {
+                    const auto k = subdomain.smallEnd(2) + static_cast<int>((p / nx) / ny);
+                    zc[q] = solverChoice.mesh_type == MeshType::StretchedDz
+                        ? myhalf * (zlevels_stag[k] + zlevels_stag[k+1])
+                        : prob_lo[2] + dx[2] * (static_cast<Real>(k) + myhalf);
+                }
             }
             x.put(xc.data(), {first}, {count});
             y.put(yc.data(), {first}, {count});
-            z.put(zc.data(), {first}, {count});
+            if (!physical_z) { z.put(zc.data(), {first}, {count}); }
         }
     }
 
