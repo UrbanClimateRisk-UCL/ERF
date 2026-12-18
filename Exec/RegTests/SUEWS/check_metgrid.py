@@ -8,7 +8,7 @@ import subprocess
 from netCDF4 import Dataset
 import numpy as np
 
-from check import HERE, check
+from check import HERE, check, with_rrtmgp
 from check_map import write_map, write_sites
 
 
@@ -19,7 +19,7 @@ HEIGHT = 6.0 + 0.3*X + 3*np.cos(0.7*Y)
 MAP = 0.998 + 1.e-5*X + 2.e-5*Y
 PSFC = 101700 * np.exp(-HEIGHT/8500)
 SURFACE = ("suews_grid_id suews_exchange_time suews_tair_c suews_wind_ms suews_pressure_hpa "
-           "suews_qh suews_evap_mm suews_heat_added suews_water_added mapfac landmask").split()
+           "sw_flux_dn lw_flux_dn suews_qh suews_evap_mm suews_heat_added suews_water_added mapfac landmask").split()
 ATMOS = "density temp pressure x_velocity y_velocity z_velocity qv".split()
 
 
@@ -116,7 +116,7 @@ def boundary_pressure(run, data):
         np.testing.assert_allclose(predicted, expected, atol=1.e-7, rtol=0)
 
 
-def verify(exe, kcl, root):
+def verify(exe, kcl, root, rrtmgp=None):
     root.mkdir(parents=True)
     write_sites(root, kcl)
     write_map(root / "map.nc", IDS)
@@ -127,6 +127,8 @@ def verify(exe, kcl, root):
             "geometry.", "amr.n_cell", "erf.plot_int_1")
     text = "\n".join(line for line in (HERE / "inputs").read_text().splitlines()
                      if not line.startswith(("#", *skip)))
+    if rrtmgp:
+        text = with_rrtmgp(text, root, rrtmgp, 150)
     (root / "inputs").write_text(text + f"""
 erf.prob_name = Metgrid
 erf.init_type = Metgrid
@@ -200,6 +202,16 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
                              ("wind_ms", np.hypot(sample("x_velocity"), sample("y_velocity")))):
             np.testing.assert_allclose(s["suews_"+field][0], value, rtol=0, atol=1.e-9)
         prev = s
+    if rrtmgp:
+        log = (on / "run.log").read_text()
+        check(log.count("Radiation advancing level") == 3, "one radiation solve per exchange")
+        for var in ("sw_flux_dn", "lw_flux_dn"):
+            check(np.ptp(s[var]) > 0 and s[var].min() > 0, "expected spatially varying " + var)
+        simulate(exe, root, "wrong_radiation", "erf.rad_freq_in_steps=10",
+                 error="RRTMGP requires every step")
+        simulate(exe, root, "changed_stride", "erf.restart=../on/chk00225",
+                 "erf.erfbdy_file=../on/erfbdy", "erf.rad_freq_in_steps=1",
+                 error="incompatible restart header")
     simulate(exe, root, "wrong_density", "erf.restart=../on/chk00225",
              "erf.erfbdy_file=../on/erfbdy", "erf.real_bdy_nudge_rho=false",
              error="Regenerate erfbdy")
@@ -222,5 +234,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for opt in ("exe", "kcl", "root"):
         parser.add_argument(opt, type=Path)
+    parser.add_argument("--rrtmgp", type=Path)
     args = parser.parse_args()
-    verify(args.exe.resolve(), args.kcl, args.root)
+    verify(args.exe.resolve(), args.kcl, args.root, args.rrtmgp)

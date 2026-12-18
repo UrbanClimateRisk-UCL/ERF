@@ -239,11 +239,14 @@ void SuewsSurface::Define (SolverChoice& sc)
 
     radiation = sc.rad_type == RadiationType::RRTMGP;
     if (radiation) {
-        int freq = 1;
-        erf.query("rad_freq_in_steps", freq);
-        erf.query("rad_freq_in_steps_0", freq);
-        require(freq == 1 && !pp.contains("sw_down") && !pp.contains("lw_down"),
-                "RRTMGP must run every step with no prescribed radiation");
+        erf.query("rad_freq_in_steps", radiation_stride);
+        erf.query("rad_freq_in_steps_0", radiation_stride);
+        // Radiation runs at the start of a step, before the land exchange
+        // at its end. In a regional run it can refresh once per exchange
+        // and hold the fields, including heating rates, for the same 300 s.
+        require((radiation_stride == 1 || (metgrid && radiation_stride == stride)) &&
+                !pp.contains("sw_down") && !pp.contains("lw_down"),
+                "RRTMGP requires every step or a full Metgrid exchange, without prescribed radiation");
         // The default pool multiplier (12) overflows for short columns with
         // the bundled SW/LW tables. Reserve headroom for the RTE temporaries.
         int pool = 0;
@@ -673,7 +676,7 @@ std::string SuewsSurface::restart_header (int version) const
        << std::setprecision(17) << dz << ' ' << cp << ' ' << surface.Domain();
     if (metgrid) {
         os << " Metgrid StaticFittedMesh " << height << ' '
-           << surface.CellSize(0) << ' ' << surface.CellSize(1);
+           << surface.CellSize(0) << ' ' << surface.CellSize(1) << ' ' << radiation_stride;
     }
     if (version >= 3) {
         for (const auto& name : completed.names) { os << ' ' << name; }

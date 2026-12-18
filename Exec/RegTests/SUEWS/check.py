@@ -158,6 +158,28 @@ def budgets(run, rows, feedback, live, yaml_digest):
           f"max water residual={max(residuals):.3g} kg/m2")
 
 
+def with_rrtmgp(inputs, output, rrtmgp, stride):
+    """Use the same gas and cloud coefficients for both small cases."""
+    coeff = output / "coeff"
+    coeff.mkdir()
+    for pattern in ("rrtmgp/data/rrtmgp-data-*.nc", "extensions/cloud_optics/*.nc"):
+        for path in rrtmgp.glob(pattern):
+            (coeff / path.name).symlink_to(path.resolve())
+    inputs = "\n".join(line for line in inputs.splitlines()
+                       if not line.startswith(("erf.suews.sw_down", "erf.suews.lw_down")))
+    # Match ERF's no-LSM albedo before the first exchange.
+    return inputs + f"""
+erf.radiation_model = RRTMGP
+erf.rad_freq_in_steps = {stride}
+erf.rad_nvar = 64
+erf.rad_do_subcol_sampling = false
+erf.o3vmr = 3e-8
+erf.rad_t_sfc = 285
+erf.suews.initial_albedo = 0.06
+erf.rrtmgp_file_path = ../coeff
+"""
+
+
 def main():
     parser = argparse.ArgumentParser()
     for name in ("exe", "yaml", "output", "baseline", "rrtmgp"):
@@ -177,26 +199,8 @@ def main():
     live = args.rrtmgp is not None
     inputs = (HERE / "inputs").read_text()
     if live:
-        coeff = output / "coeff"
-        coeff.mkdir()
-        for pattern in ("rrtmgp/data/rrtmgp-data-*.nc", "extensions/cloud_optics/*.nc"):
-            for path in args.rrtmgp.glob(pattern):
-                (coeff / path.name).symlink_to(path.resolve())
-        inputs = "\n".join(line for line in inputs.splitlines()
-                           if not line.startswith(("erf.suews.sw_down", "erf.suews.lw_down")))
-        # Set the initial albedo to ERF's no-LSM value to isolate feedback.
-        inputs += """
-erf.radiation_model = RRTMGP
-erf.rad_freq_in_steps = 1
-erf.rad_nvar = 64
-erf.rad_do_subcol_sampling = false
-erf.rad_cons_lat = 51.51
-erf.rad_cons_lon = -0.12
-erf.o3vmr = 3e-8
-erf.rad_t_sfc = 285
-erf.suews.initial_albedo = 0.06
-erf.rrtmgp_file_path = ../coeff
-"""
+        inputs = with_rrtmgp(inputs, output, args.rrtmgp, 1)
+        inputs += "erf.rad_cons_lat = 51.51\nerf.rad_cons_lon = -0.12\n"
     (output / "inputs").write_text(inputs)
 
     def run(name, *overrides, exe=args.exe, error=None):

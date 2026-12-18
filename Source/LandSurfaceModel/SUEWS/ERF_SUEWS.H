@@ -69,6 +69,7 @@ private:
     std::string yaml, grid_file;
     std::time_t epoch{};
     int grid_id{}, steps{}, stride{}, offset{};
+    int radiation_stride = 1;
     double dt{}, dz{}, cp{}, height{};
     bool feedback{}, radiation{}, diagnostics{}, metgrid{};
 

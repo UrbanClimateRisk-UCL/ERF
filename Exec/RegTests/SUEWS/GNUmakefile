@@ -35,7 +35,8 @@ check-map:
 
 .PHONY: check-metgrid
 check-metgrid:
-	$(PYTHON) check_metgrid.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
+	$(PYTHON) check_metgrid.py "$(EXE)" "$(KCL)" "$(OUTPUT)" \
+	  $(if $(filter ON,$(RRTMGP)),--rrtmgp "$(ERF)/Submodules/RRTMGP")
 
 .PHONY: ranks
 ranks:
