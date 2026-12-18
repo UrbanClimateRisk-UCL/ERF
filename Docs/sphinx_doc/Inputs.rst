@@ -1945,8 +1945,10 @@ List of Parameters
    or Kessler_NoRain with interval depths (mm) in ``erf.suews.rain_mm``.
    Supply either RRTMGP radiation
    or interval means in ``erf.suews.sw_down`` and ``erf.suews.lw_down``
-   (W m\ :sup:`−2`). See ``Exec/RegTests/SUEWS/README.md`` for the full
-   restrictions, build, timing, diagnostics and verification.
+   (W m\ :sup:`−2`). See :ref:`CouplingToSUEWS` for the exchange diagram,
+   build instructions and London example. The
+   `SUEWS regression guide <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS>`_
+   lists the full restrictions and verification tests.
 
 Coupling Type (Data Exchange)
 ==============================

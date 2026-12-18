@@ -93,6 +93,7 @@ In addition to this documentation, there is API documentation for ERF generated 
    CouplingToAMRWind.rst
    CouplingToWW3.rst
    CouplingToNoahMP.rst
+   CouplingToSUEWS.rst
 
 .. toctree::
    :caption: ERF vs WRF

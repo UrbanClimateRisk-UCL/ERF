@@ -144,6 +144,10 @@ KCL has nine gap-filled wind intervals and five for pressure.
 
 ## Run the atmospheric columns
 
+The [London example](../../../Docs/sphinx_doc/CouplingToSUEWS.rst) follows
+one exchange from the SUEWS library to the ERF update and shows how to
+compare the half-hour mean with the tower observation.
+
 Use the [ERF CPU executable](../SUEWS/README.md) linked to the same library.
 After the offline check above, keep `WORK` pointing to that result and set
 `EXE` to the absolute path to `erf_exec`. Run these commands from the ERF root.
@@ -187,9 +191,10 @@ It writes `metrics.csv`, `rain.csv` and `fluxes.png` in `comparison`.
 ### Atmospheric results
 
 Mean absolute errors in W/m² use the same measured pairs as the offline
-results above. Off advances SUEWS without returning fluxes. On applies
-the previous exchange to the atmosphere. The rainfall totals include the
-initial day, whereas heat flux errors exclude it.
+results above. With feedback off, ERF advances SUEWS and logs its fluxes
+without applying them to the atmosphere. With feedback on, ERF applies the
+previous exchange. The rainfall totals include the initial day, whereas
+heat flux errors exclude it.
 
 | Rain source | Feedback | London QH | London QE | Swindon QH | Swindon QE |
 | --- | --- | ---: | ---: | ---: | ---: |
