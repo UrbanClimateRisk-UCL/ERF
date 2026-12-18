@@ -710,7 +710,8 @@ TEST(Plotfile2DWaterPath, SuewsRequiresAnExactInventoryEntry)
     const amrex::Vector<std::string> expected{"albedo", "suews_qh_applied"};
     EXPECT_EQ(select_requested_plot_variables(exchange, partial).accepted, expected);
     const auto mixed = available_diagnostic_names(sc, false,
-        {"suews_qh_applied", "albedo", "noahmp_vegetation_fraction"});
+        {"suews_qh_applied", "albedo", "noahmp_vegetation_fraction",
+         "noahmp_urban_tree_temperature"});
     EXPECT_EQ(mixed, partial);
 }
 
