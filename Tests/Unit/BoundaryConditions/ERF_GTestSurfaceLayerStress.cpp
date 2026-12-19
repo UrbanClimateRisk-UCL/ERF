@@ -184,8 +184,8 @@ TEST(SurfaceLayerStress, DiffusionSrcForMomAppliesSignedBottomStresses)
 
   const Real tx = Real(-1.7);
   const Real ty = Real(-0.9);
-  tau13[0].array()(0, 0, 0) = tx;
-  tau23[0].array()(0, 0, 0) = ty;
+  Gpu::htod_memcpy(tau13[0].array().ptr(0, 0, 0), &tx, sizeof(Real));
+  Gpu::htod_memcpy(tau23[0].array().ptr(0, 0, 0), &ty, sizeof(Real));
 
   MultiFab detJ(ba, dm, 1, 1);
   MultiFab mf_mx(ba, dm, 1, 1);
@@ -215,18 +215,17 @@ TEST(SurfaceLayerStress, DiffusionSrcForMomAppliesSignedBottomStresses)
     mf_mx[0].const_array(), mf_ux[0].const_array(), mf_vx[0].const_array(),
     mf_my[0].const_array(), mf_uy[0].const_array(), mf_vy[0].const_array(),
     false, false);
-  Gpu::streamSynchronize();
-
-  EXPECT_NEAR(rho_u_rhs[0].array()(0, 0, 0), tx, Real(1.e-12));
-  EXPECT_NEAR(rho_v_rhs[0].array()(0, 0, 0), ty, Real(1.e-12));
+  Real rhs_u, rhs_v;
+  Gpu::dtoh_memcpy(&rhs_u, rho_u_rhs[0].const_array().ptr(0, 0, 0), sizeof(Real));
+  Gpu::dtoh_memcpy(&rhs_v, rho_v_rhs[0].const_array().ptr(0, 0, 0), sizeof(Real));
+  EXPECT_NEAR(rhs_u, tx, Real(1.e-12));
+  EXPECT_NEAR(rhs_v, ty, Real(1.e-12));
 
   const Real dt = Real(0.25);
   const Real old_u = Real(2.0);
   const Real old_v = Real(1.0);
-  EXPECT_NEAR(
-    old_u + dt * rho_u_rhs[0].array()(0, 0, 0), old_u + dt * tx, Real(1.e-12));
-  EXPECT_NEAR(
-    old_v + dt * rho_v_rhs[0].array()(0, 0, 0), old_v + dt * ty, Real(1.e-12));
+  EXPECT_NEAR(old_u + dt * rhs_u, old_u + dt * tx, Real(1.e-12));
+  EXPECT_NEAR(old_v + dt * rhs_v, old_v + dt * ty, Real(1.e-12));
 }
 
 // Motivation: SurfaceLayer parameter reconstruction must require every consumed

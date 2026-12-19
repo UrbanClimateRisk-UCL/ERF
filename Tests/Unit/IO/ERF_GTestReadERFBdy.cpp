@@ -41,6 +41,21 @@ void write_boundary_fab (const std::filesystem::path& filename, amrex::Real valu
     fab.writeOn(ofs);
 }
 
+// NVCC cannot compile an extended device lambda in GoogleTest's private TestBody.
+void sample_boundary_values (amrex::Real* observed,
+                             amrex::Array4<const amrex::Real> xlo,
+                             amrex::Array4<const amrex::Real> xhi,
+                             amrex::Array4<const amrex::Real> ylo,
+                             amrex::Array4<const amrex::Real> yhi)
+{
+    amrex::ParallelFor(1, [=] AMREX_GPU_DEVICE (int) noexcept {
+        observed[0] = xlo(-1, 0, 0);
+        observed[1] = xhi(-1, 0, 0);
+        observed[2] = ylo(-1, 0, 0);
+        observed[3] = yhi(-1, 0, 0);
+    });
+}
+
 } // namespace
 
 TEST(ReadERFBdy, SelectsBoundaryWindowAtSimulationStart)
@@ -76,17 +91,9 @@ TEST(ReadERFBdy, KeepsPersistentBoundaryDataDeviceAccessible)
     EXPECT_EQ(yhi[0][0].arena(), amrex::The_Arena());
 
     amrex::Gpu::DeviceVector<amrex::Real> observed_device(4);
-    const auto xlo_arr = xlo[0][0].const_array();
-    const auto xhi_arr = xhi[0][0].const_array();
-    const auto ylo_arr = ylo[0][0].const_array();
-    const auto yhi_arr = yhi[0][0].const_array();
-    amrex::Real* observed = observed_device.data();
-    amrex::ParallelFor(1, [=] AMREX_GPU_DEVICE (int) noexcept {
-        observed[0] = xlo_arr(-1, 0, 0);
-        observed[1] = xhi_arr(-1, 0, 0);
-        observed[2] = ylo_arr(-1, 0, 0);
-        observed[3] = yhi_arr(-1, 0, 0);
-    });
+    sample_boundary_values(observed_device.data(),
+                           xlo[0][0].const_array(), xhi[0][0].const_array(),
+                           ylo[0][0].const_array(), yhi[0][0].const_array());
 
     std::array<amrex::Real, 4> observed_host{};
     amrex::Gpu::copy(amrex::Gpu::deviceToHost,

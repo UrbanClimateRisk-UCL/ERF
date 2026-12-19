@@ -23,7 +23,7 @@ Start in the ERF root on Linux. Follow the build and tower data sections in
 [Coupling to SUEWS](../../../Docs/sphinx_doc/CouplingToSUEWS.rst) through
 extraction of the four Urban-PLUMBER files. Keep the same shell, activated
 environment, `SRC` (SUEWS source checkout), `PREFIX` (installed adapter),
-`EXE` (MPI, double precision CPU and parallel NetCDF), `INPUTS`, `RUN`,
+`EXE` (MPI, double precision and parallel NetCDF), `INPUTS`, `RUN`,
 `inc` and `lib`. Use an absolute, dedicated work directory. Install WPS with
 geogrid, metgrid and the standard static geography, including MODIS lakes.
 Set `WPS` to the directory containing `geogrid/` and `metgrid/` and `GEOG`
@@ -85,6 +85,43 @@ ncdump -h atmos00180_d01.nc
 ncdump -h analysis.nc
 cd -
 ```
+
+For the [CUDA build](../SUEWS/README.md#nvidia-gpu-execution), perform
+the same check in a fresh directory on a compute node with one visible
+GPU. Use the same prepared inputs and a single MPI rank.
+
+```bash
+make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
+    RUN="$WORK/cuda/mapped-true" MINUTES=30 \
+    ERF_ARGS="amrex.the_arena_init_size=268435456 amrex.use_gpu_aware_mpi=0"
+```
+
+For a new build, follow the
+[paired CPU and CUDA checks](../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-a-cuda-upgrade)
+to compare the native fields at the same exchange times.
+Check for CUDA initialisation in `$WORK/cuda/mapped-true/run.log`. The
+native output names and the analysis recipe are unchanged. The atmosphere
+runs on the GPU and the external SUEWS library runs on the host.
+`ERF_ARGS` passes runtime options after `inputs`. This example starts the
+AMReX device memory pool at 256 MiB. It can grow on demand. The single
+rank can run with MPI libraries that lack GPU support.
+
+To test concurrent SUEWS columns, reserve four CPU cores for this rank
+and append `erf.suews.workers=4` inside `ERF_ARGS`. For example, with
+Open MPI on a four-core allocation use `MPIEXEC="mpiexec --bind-to none"`
+if the launcher otherwise binds the rank to a single core. Check
+`workers per rank = 4` in the log. Compare elapsed times with the default
+of one worker using the same duration, grid layout and output schedule.
+
+The default six boxes allow the CPU example to spread work across six
+ranks. To measure the launch overhead on one GPU, repeat the single-rank
+run in another directory with
+`amr.max_grid_size=128 amr.max_grid_size_x=128 amr.max_grid_size_y=128`
+appended to `ERF_ARGS`. This puts the 36 × 24 × 40 cells in one box.
+Keep `amr.n_cell` and the forcing files unchanged. Check `num_blocks`
+in both NetCDF streams. Measure the entire run, then use the
+[profiling timers](../SUEWS/README.md#nvidia-gpu-execution) to separate
+site loading and cold start from subsequent exchanges.
 
 This first run prescribes KCL downwelling radiation across the domain.
 It isolates land and dynamical differences under common radiation. The file

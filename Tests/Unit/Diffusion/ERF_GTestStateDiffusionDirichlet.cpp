@@ -1,3 +1,4 @@
+#include <AMReX_GpuContainers.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_Reduce.H>
 
@@ -164,6 +165,8 @@ DiffusionCase run_case (int axis, bool low_active, bool high_active,
     auto qfx1_arr = qfx1_z[0].array();
     auto qfx2_arr = qfx2_z[0].array();
     auto diss_arr = diss[0].array();
+    Gpu::DeviceVector<BCRec> device_bcs(bcs.size());
+    Gpu::copy(Gpu::hostToDevice, bcs.begin(), bcs.end(), device_bcs.begin());
     DiffusionSrcForState_N(
         domain, domain, RhoTheta_comp, 1,
         xvel[0].const_array(), yvel[0].const_array(), cell_data[0].const_array(), cell_prim[0].const_array(),
@@ -171,7 +174,7 @@ DiffusionCase run_case (int axis, bool low_active, bool high_active,
         smn[0].const_array(), mf_mx[0].const_array(), mf_ux[0].const_array(), mf_vx[0].const_array(),
         mf_my[0].const_array(), mf_uy[0].const_array(), mf_vy[0].const_array(), hfx_arr,
         qfx1_arr, qfx2_arr, diss_arr, mu_turb[0].const_array(), solver_choice, 0,
-        tm_arr, grav, bcs.data(), false, Real(0.0));
+        tm_arr, grav, device_bcs.data(), false, Real(0.0));
     Gpu::streamSynchronize();
 
     MultiFab rhs_error(ba, dm, 1, 0);

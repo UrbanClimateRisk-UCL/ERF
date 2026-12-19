@@ -1,6 +1,7 @@
 // Negative cases and ABI lifecycle. Run in the disposable target directory.
 #include <erf_suews.h>
 #include <cassert>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -25,9 +26,104 @@ static std::string replace(std::string text, const std::string &from, const std:
     return text.replace(text.find(from), from.size(), to);
 }
 
-int main()
+// Resolve the full handle list before any column can advance. A physical
+// failure in the middle must match a scalar loop stopped at that index.
+template<int count>
+static void batch_test()
 {
     char err[512] = {};
+    void* handles[count]{};
+    void* control[count]{};
+    const char* paths[count]{};
+    int grids[count]{};
+    for (int i = 0; i < count; ++i) {
+        paths[i] = "two.yml";
+        grids[i] = i%2 + 1;
+        control[i] = erf_suews_create(paths[i], grids[i], 300, err, sizeof err);
+        assert(control[i]);
+    }
+    size_t failed = 1;
+    assert(!erf_suews_create_batch(0, nullptr, nullptr, 300, nullptr, &failed, err, sizeof err));
+    assert(!failed && !*err);
+    assert(erf_suews_create_batch(count, paths, grids, 300, handles, nullptr, err, sizeof err));
+    assert(erf_suews_create_batch(count, nullptr, grids, 300, handles, &failed, err, sizeof err));
+    assert(failed == count && *err);
+    assert(erf_suews_create_batch(count, paths, nullptr, 300, handles, &failed, err, sizeof err));
+    assert(erf_suews_create_batch(count, paths, grids, 300, nullptr, &failed, err, sizeof err));
+    assert(erf_suews_create_batch(size_t(-1), paths, grids, 300, handles, &failed, err, sizeof err));
+    auto create = [&]() { return erf_suews_create_batch(count, paths, grids, 300, handles,
+                                                        &failed, err, sizeof err); };
+    paths[2] = nullptr;
+    assert(create() && failed == 2 && *err);
+    paths[2] = "absent.yml";
+    grids[1] = 99;
+    assert(create() && failed == 1 && std::strstr(err, "gridiv 99"));
+    for (auto h : handles) { assert(!h); }
+    grids[1] = 2;
+    assert(create() && failed == 2 && std::strstr(err, "absent.yml"));
+    for (auto h : handles) { assert(!h); }
+    paths[2] = "two.yml";
+    assert(!create() && failed == count && !*err);
+    for (auto h : handles) { assert(h); }
+    ErfSuewsForcing in[count]{};
+    ErfSuewsFlux out[count]{};
+    assert(!erf_suews_step_batch(0, nullptr, nullptr, nullptr, &failed, err, sizeof err));
+    assert(!failed && !*err);
+    assert(erf_suews_step_batch(count, handles, in, out, nullptr, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(count, nullptr, in, out, &failed, err, sizeof err) && failed == count);
+    assert(erf_suews_step_batch(count, handles, nullptr, out, &failed, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(count, handles, in, nullptr, &failed, err, sizeof err) && *err);
+    assert(erf_suews_step_batch(size_t(-1), handles, in, out, &failed, err, sizeof err) && *err);
+    auto step = [&]() { return erf_suews_step_batch(count, handles, in, out, &failed, err, sizeof err); };
+    for (int n = 1; n <= 4; ++n) {
+        for (int i = 0; i < count; ++i) {
+            in[i] = {2012, 10, 12, 5*n, 2.+i, 70., 8.+i, 1013., n==2 ? 0.1*i : 0., 320., 330.};
+        }
+        if (n == 1) {
+            auto last = handles[2];
+            handles[2] = handles[0];
+            assert(step() && failed == 2 && *err);
+            handles[2] = nullptr;
+            assert(step() && failed == 2 && *err);
+            handles[2] = last;
+        }
+        if (n == 3) {
+            constexpr int bad = count/2;
+            in[bad].rh_pct = -1;
+            for (int i = bad; i < count; ++i) { out[i].qh = -12345; }
+            assert(step() && failed == bad && *err);
+            for (int i = bad; i < count; ++i) { assert(out[i].qh == -12345); }
+            in[bad].rh_pct = 70.;
+            assert(!erf_suews_step_batch(count-bad, handles+bad, in+bad, out+bad,
+                                         &failed, err, sizeof err));
+            assert(failed == count-bad && !*err);
+        } else {
+            assert(!step() && failed == count && !*err);
+        }
+        for (int i = 0; i < count; ++i) {
+            ErfSuewsFlux ref{};
+            assert(!erf_suews_step(control[i], &in[i], &ref, err, sizeof err));
+            static_assert(sizeof ref == 14*sizeof(double));
+            assert(!std::memcmp(out+i, &ref, sizeof ref));
+            assert(!erf_suews_save(handles[i], "batch.json", err, sizeof err));
+            assert(!erf_suews_save(control[i], "scalar.json", err, sizeof err));
+            assert(read("batch.json") == read("scalar.json"));
+        }
+    }
+    for (auto h : handles) { erf_suews_destroy(h); }
+    for (auto h : control) { erf_suews_destroy(h); }
+    std::cout << "PASS batch and scalar results, state and partial failure\n";
+}
+
+int main(int argc, char** argv)
+{
+    char err[512] = {};
+    assert(argc <= 2);
+    const int workers = argc == 2 ? std::stoi(argv[1]) : 1;
+    assert(erf_suews_set_workers(0, err, sizeof err) && *err);
+    assert(erf_suews_set_workers(-1, err, sizeof err) && *err);
+    assert(erf_suews_set_workers(INT_MAX, err, sizeof err) && *err);
+    if (argc == 2) { assert(!erf_suews_set_workers(workers, err, sizeof err)); }
     char tiny[3] = {'x', 'x', 'x'};
     assert(!erf_suews_create(nullptr, 1, 300, tiny, 2));
     assert(tiny[0] != 0 && tiny[1] == 0 && tiny[2] == 'x');
@@ -52,6 +148,12 @@ int main()
     std::ofstream("two.yml") << doc << replace(replace(site, "gridiv: 1", "gridiv: 2"),
                                                 "z0m_in:\n      value: 1.9",
                                                 "z0m_in:\n      value: 2.1");
+    // Repeated configuration is safe. Pool resizing after use must fail.
+    assert(!erf_suews_set_workers(workers, err, sizeof err) && !*err);
+    assert(erf_suews_set_workers(workers > 1 ? 1 : 2, err, sizeof err) && *err);
+    batch_test<3>();
+    if (workers > 1) { batch_test<35>(); }
+    std::cout << "PASS worker limits, workers = " << workers << '\n';
     void *ctx = erf_suews_create("two.yml", 2, 300, err, sizeof err);
     assert(ctx && !*err);
     assert(erf_suews_abi_version() == ERF_SUEWS_ABI);

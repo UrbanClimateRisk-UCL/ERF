@@ -11,7 +11,12 @@
 // One adapter context per horizontal cell, independent of AMReX box order.
 class SuewsSurface final : public NullSurf {
 public:
+    // nvcc names the nested kernel functors in its host registration code.
+    // Only their containing type is declared here. Storage remains private.
+    struct Batch;
+
     SuewsSurface ();
+    ~SuewsSurface () override;
     void Define (SolverChoice&) override;
     void Init (const int&, const amrex::MultiFab&, const amrex::Geometry&,
                const amrex::Geometry&, amrex::Vector<amrex::BCRec>&,
@@ -62,6 +67,7 @@ private:
         Context context;
     };
     std::map<Column, ColumnState> columns;
+    std::unique_ptr<Batch> batch;
     amrex::MultiFab drag;
     // Derived from ERF's static nodal heights on first advance, including after restart.
     amrex::MultiFab terrain;

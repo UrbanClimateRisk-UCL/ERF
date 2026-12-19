@@ -6,10 +6,10 @@ ifeq ($(USE_SUEWS),TRUE)
     $(error Set SUEWS_ROOT to the installed SUEWS adapter prefix)
   endif
   ifneq ($(PRECISION),DOUBLE)
-    $(error SUEWS requires a double precision CPU build)
+    $(error SUEWS requires double precision on CPU or CUDA)
   endif
-  ifneq ($(filter TRUE,$(USE_GPU) $(USE_CUDA) $(USE_HIP) $(USE_SYCL)),)
-    $(error SUEWS requires a double precision CPU build)
+  ifneq ($(filter TRUE,$(USE_HIP) $(USE_SYCL) $(if $(filter TRUE,$(USE_CUDA)),,$(USE_GPU))),)
+    $(error SUEWS requires double precision on CPU or CUDA)
   endif
   ifneq ($(words $(wildcard $(SUEWS_ROOT)/include/erf_suews.h $(SUEWS_ROOT)/lib/liberf_suews.so)),2)
     $(error SUEWS_ROOT must contain include/erf_suews.h and lib/liberf_suews.so)
@@ -20,5 +20,5 @@ ifeq ($(USE_SUEWS),TRUE)
   DEFINES += -DERF_USE_SUEWS
   VPATH_LOCATIONS += $(ERF_SUEWS_DIR)
   INCLUDE_LOCATIONS += $(ERF_SUEWS_DIR) $(SUEWS_ROOT)/include
-  LIBRARIES += -Wl,-rpath,$(abspath $(SUEWS_ROOT))/lib $(SUEWS_ROOT)/lib/liberf_suews.so
+  LIBRARIES += -Wl,-rpath,$(abspath $(SUEWS_ROOT))/lib -L$(abspath $(SUEWS_ROOT))/lib -lerf_suews
 endif

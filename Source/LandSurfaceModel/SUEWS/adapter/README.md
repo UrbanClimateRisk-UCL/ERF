@@ -124,13 +124,59 @@ alive for the call. Arbitrary invalid addresses cannot be checked. Destroy
 accepts null or a previously destroyed handle. Treat handles as opaque and
 process-local. Keep the library loaded for the process lifetime.
 
-Each process uses one dedicated worker with the bridge's 8 MiB stack size.
-Calls are serialised. Order calls on each handle and destroy it once callers
+The default is one worker per process. Each worker has the bridge's
+8 MiB stack size. Order calls on each handle and destroy it once callers
 have finished. The first step uses the bridge's cold start. Subsequent steps
 pass the evolved native state and elapsed timer directly to the kernel.
 Kernel warnings, missing required outputs and bridge errors fail the step.
 A rejected step leaves the state and output unchanged. Recreate a handle
 after an internal panic. Native process faults cannot be recovered by Rust.
+
+When the header defines `ERF_SUEWS_HAS_BATCH_CREATE`, pass arrays of
+YAML paths and grid IDs to `erf_suews_create_batch`. The call opens one
+independent handle per row in input order. Existing handles and output
+slots are unchanged on failure. The same file may appear in several
+rows. Keep all files unchanged for the duration of the call. The adapter
+can parse different sites concurrently without sharing evolving state.
+For older installations, ERF calls `erf_suews_create` for each row.
+
+The optional ABI 1 extension `erf_suews_step_batch` takes parallel arrays
+of handles, forcing records and output records. Use the matching header
+and library from one installation. A consumer built with an older header
+uses `erf_suews_step` once per column. With `ERF_SUEWS_HAS_BATCH` the
+consumer dispatches the list once per rank and exchange. The native
+state stays on the host.
+
+### Parallel columns
+
+At the pinned revision, `src/suews/Makefile.gfortran` uses `-frecursive`
+to give concurrent calls their own local arrays. The error handler in
+`src/suews/src/suews_ctrl_error_tls.c` keeps fatal errors in thread-local
+storage. `suews_ctrl_error.f95` routes warnings to each grid's own state.
+When changing SUEWS or the compiler, check those paths and inspect the
+kernel and its dependencies for mutable shared variables, including
+Fortran `SAVE` data. Compiler flags alone cannot isolate shared state.
+If in doubt, keep the default of one worker. Repeat the
+[CUDA upgrade checks](../../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-a-cuda-upgrade)
+with the new build before using several workers.
+
+With `ERF_SUEWS_HAS_WORKERS`, call `erf_suews_set_workers` before the
+first column is created. Each rank can use up to the number of CPUs
+available to its process. A second call must request the same count.
+ERF reads the count from `erf.suews.workers`. With multiple workers
+the adapter calculates candidate updates for independent columns in
+bounded groups and commits them in input order. The count is a runtime
+choice and can change when restarting from a checkpoint.
+
+Both batch calls require a separate writable `size_t` for the error index.
+An empty batch succeeds and may use null arrays. When stepping columns,
+a missing, stale or duplicate handle is
+rejected before any state advances. If a step fails, the successful prefix
+has advanced and the failing and later rows are untouched. The index is
+zero-based or equals the count for success or a non-column failure.
+ERF aborts on an error and reports the affected cell where available.
+Never replay the full batch after a partial update. Restore a consistent
+checkpoint first.
 
 Save each column to its own file and restore it into a newly created matching
 handle. The versioned JSON includes the native schema-5 checkpoint (all 13

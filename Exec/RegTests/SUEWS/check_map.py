@@ -112,7 +112,8 @@ def check_trace(directory, plots):
     check(rows == {(step, i, j) for step in (150, 300, 450) for i, j in sites}, "exchange trace")
 
 
-def verify(exe, kcl, root):
+def verify(exe, kcl, root, workers=1):
+    check(workers > 0, "workers must be positive")
     check(exe.is_file() and kcl.is_file(), "supply EXE and KCL files")
     root.mkdir(parents=True, exist_ok=False)
     link = subprocess.check_output(["ldd", exe.resolve()], text=True)
@@ -171,9 +172,15 @@ def verify(exe, kcl, root):
     check("SUEWS_SITE " not in (two / "run.log").read_text(), "unexpected site trace")
     resumed = run("resumed", "erf.restart=../two/chk00225")
     pattern = run("pattern", sites="site_{grid_id}.yml")
-    for dest in (two, resumed, pattern):
+    cases = [two, resumed, pattern]
+    if workers > 1:
+        threaded = run("threaded", f"erf.suews.workers={workers}")
+        check(f"workers per rank = {workers}" in (threaded / "run.log").read_text(),
+              "missing SUEWS worker setting")
+        cases.extend([threaded, run("threaded_resumed", "erf.restart=../threaded/chk00225")])
+    for dest in cases:
         for step, expected in plots.items():
-            if dest == resumed and step < 225:
+            if dest.name in ("resumed", "threaded_resumed") and step < 225:
                 continue
             actual = surface(dest, step)
             for field in FIELDS:
@@ -192,6 +199,7 @@ def verify(exe, kcl, root):
     (root / "changed.yml").write_bytes((root / "shared.yml").read_bytes() + b"\n")
     run("changed", "erf.restart=../one/chk00000", sites="changed.yml", error="grid or YAML mismatch")
 
+    run("no_workers", "erf.suews.workers=0", error="erf.suews.workers must be positive")
     run("both", "erf.suews.grid_id=1", error="set exactly one")
     run("neither", grid=None, error="set exactly one")
     run("tokens", sites="site_{grid_id}_{grid_id}.yml", error="single {grid_id}")
@@ -217,5 +225,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("exe", "kcl", "root"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    verify(args.exe, args.kcl, args.root)
+    verify(args.exe, args.kcl, args.root, args.workers)
