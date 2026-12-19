@@ -112,6 +112,8 @@ file **Exec/ERF_Prob.cpp** must still be present for the build.
     can be read and the new level will be initialized once the start time of the finer
     level has been reached.
 
+.. _MetgridInputRequirements:
+
 * **erf.init_type = Metgrid**
 
   - In this case the problem is initialized with data
@@ -122,6 +124,17 @@ file **Exec/ERF_Prob.cpp** must still be present for the build.
     System (WPS) listed chronologically starting with the earliest
     timestamp. A minimum of two files are required to derive lateral
     boundary conditions.
+
+  - These requirements apply to all land schemes. Moist simulations
+    require relative humidity (``RH`` in per cent) at every level. ERF
+    now recognises surface pressure (``PSFC``) and the complete set of
+    ``MAPFAC_M``, ``MAPFAC_U`` and ``MAPFAC_V`` independently. Earlier
+    versions could ignore those fields even when they were present.
+    The hydrostatic calculation starts at the source elevation
+    (``HGT_M``) for supplied surface pressure. Without ``PSFC``, ERF
+    estimates the pressure at the fitted surface. Density nudging
+    requires ``PSFC`` at every forcing time. Regenerate the boundary
+    data and check the initial pressure before comparing versions.
 
 * **erf.init_type = NCFile**
 

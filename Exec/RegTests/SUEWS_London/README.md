@@ -45,8 +45,11 @@ The first preparation step resolves the KCL configuration with the
 [UK preparation script](../SUEWS_UK/prepare.py). It retrieves public
 [London SiteSelect](https://github.com/Urban-Meteorology-Reading/WRF-SUEWS/blob/cd6780996d30af4f85012d13bd3f8118b00d94c3/WSPS/sample-case/data/SUEWS_SiteSelect.txt)
 and the London subset of [AH4GUC](https://doi.org/10.1038/s41597-021-00850-w).
-The site builder checks the source checksum and uses the same baseline
-physics and initial stores across all configurations.
+The site builder checks the SiteSelect checksum and uses the same
+baseline physics and initial stores across all configurations.
+`heat.py` records the source URLs and checksums in `sources.json`.
+The [upgrade check](../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-an-upgrade-against-three-dimensional-london)
+compares the decoded heat grids with the reference run.
 
 `analyses` reads public [ARCO-ERA5](https://github.com/google-research/arco-era5)
 data and writes [WPS intermediate files](https://www2.mmm.ucar.edu/wrf/users/wrf_users_guide/build/html/wps.html).
