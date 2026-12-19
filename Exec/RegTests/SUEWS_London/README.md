@@ -12,6 +12,10 @@ It uses one continuous three-dimensional air domain, an independent state
 for each of 864 land cells and the [external library](../../../Source/LandSurfaceModel/SUEWS/adapter/README.md).
 All surface configurations use the same unmodified SUEWS revision.
 The 4 × 4 [tower example](../SUEWS_UK/README.md) is a separate experiment.
+When changing the library or adapter, follow the
+[regional upgrade checks](../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-an-upgrade-against-three-dimensional-london)
+to regenerate the sites, check feedback and replay the forcing before
+comparing the eight-day scores.
 
 ## Build and data
 
