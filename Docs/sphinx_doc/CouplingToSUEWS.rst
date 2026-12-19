@@ -675,6 +675,13 @@ Run the :ref:`CPU checks <SUEWSUpgrade>` and the
 ``*-ldd.log`` files under ``$RUN/compare-cuda`` resolve
 ``liberf_suews.so`` to ``$PREFIX/lib``.
 
+**Check the library before enabling parallel columns.** A stable C
+interface alone cannot guarantee that two workers can enter a new
+Fortran kernel safely. Check the
+`worker requirements <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Source/LandSurfaceModel/SUEWS/adapter#parallel-columns>`_
+when changing the library or compiler. Keep one worker until the
+kernel and its dependencies isolate mutable state between columns.
+
 **Exercise the batch interface.** Use the matching header and library
 with batch support. Give one rank at least two available CPU cores and
 one visible GPU. Confirm that the MPI launcher allows the rank to use
@@ -697,9 +704,17 @@ CPU versus CUDA tests require exact clocks and site IDs. For continuous
 fields the
 `comparison script <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS/check_accelerator.py>`_
 specifies a separate absolute tolerance per field and a relative tolerance
-of 10⁻⁸. For interactive radiation, rebuild both executables with
-``RRTMGP=ON`` and repeat ``check-accelerator`` with ``RRTMGP=ON`` and a
-fresh ``OUTPUT``. This exercises RRTMGP in the fitted-mesh test.
+of 10⁻⁸.
+
+**Test interactive radiation separately.** Follow the
+`RRTMGP setup <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS_London/README.md#interactive-radiation>`_
+for the submodules and CPU build. Use ``RRTMGP=ON`` in a fresh CUDA build
+directory as well. Match the Kokkos target to the CUDA architecture.
+For example, the A100 build adds ``-DKokkos_ARCH_AMPERE80=ON`` and
+``-DKokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON`` to ``CMAKE_FLAGS``.
+Use ``Kokkos_ARCH_HOPPER90`` for a Hopper target. Repeat
+``check-accelerator`` with the two radiation executables, ``RRTMGP=ON``
+and a fresh ``OUTPUT``. This exercises RRTMGP in the fitted-mesh test.
 
 **Compare the same 30 minutes in London.** Use the regenerated
 :ref:`regional inputs <SUEWSRegionUpgrade>`. Keep one rank, two host

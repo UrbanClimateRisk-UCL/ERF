@@ -147,6 +147,19 @@ uses `erf_suews_step` once per column. With `ERF_SUEWS_HAS_BATCH` the
 consumer dispatches the list once per rank and exchange. The native
 state stays on the host.
 
+### Parallel columns
+
+At the pinned revision, `src/suews/Makefile.gfortran` uses `-frecursive`
+to give concurrent calls their own local arrays. The error handler in
+`src/suews/src/suews_ctrl_error_tls.c` keeps fatal errors in thread-local
+storage. `suews_ctrl_error.f95` routes warnings to each grid's own state.
+When changing SUEWS or the compiler, check those paths and inspect the
+kernel and its dependencies for mutable shared variables, including
+Fortran `SAVE` data. Compiler flags alone cannot isolate shared state.
+If in doubt, keep the default of one worker. Repeat the
+[CUDA upgrade checks](../../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-a-cuda-upgrade)
+with the new build before using several workers.
+
 With `ERF_SUEWS_HAS_WORKERS`, call `erf_suews_set_workers` before the
 first column is created. Each rank can use up to the number of CPUs
 available to its process. A second call must request the same count.

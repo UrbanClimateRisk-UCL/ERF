@@ -127,6 +127,17 @@ stop the first resumed step with a SUEWS diagnostic on both backends.
 Use fresh output directories. Pass `RRTMGP=ON` to both builds and the
 check to test interactive radiation with the additional dependencies above.
 
+If you use ERF's GNU Make build, also check its CUDA link after a toolchain
+change. Start in a clean ERF checkout with the same AMReX submodule,
+library prefix and architecture as above. Check the executable selected
+by the build against the installed library before repeating the comparison.
+
+```bash
+make -C Exec -j4 USE_SUEWS=TRUE SUEWS_ROOT="$prefix" USE_CUDA=TRUE \
+    CUDA_ARCH="$arch" USE_NETCDF=TRUE USE_MPI=TRUE COMP=gnu PRECISION=DOUBLE
+ldd Exec/ERF3d.gnu.TEST.MPI.CUDA.NC.SUEWS.ex | grep -F "$prefix/lib/liberf_suews.so"
+```
+
 The adapter uses one CPU worker per MPI rank by default. With a matching
 worker-enabled library, set `erf.suews.workers` to parallelise the column
 updates within a rank. Reserve that many CPUs per rank and check the MPI
