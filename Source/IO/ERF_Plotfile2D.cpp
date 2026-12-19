@@ -8,7 +8,6 @@
 #include "ERF_NCPlotFile.H"
 #include "ERF_Plotfile2DUtils.H"
 #include "Diagnostics/ERF_NearSurfaceDiagnostics.H"
-#include "ERF_EpochTime.H"
 #include "ERF_SrcHeaders.H"
 #include "ERF_SurfaceDiagnosticSource.H"
 #include "ERF_StormDiagnostics.H"
@@ -176,6 +175,22 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
         mf[lev].define(ba2d[lev], dmap[lev], ncomp_mf, 0);
     }
 
+    const bool terrain_nc = plotfile_type == PlotFileType::Netcdf && finest_level == 0 &&
+                            solverChoice.mesh_type == MeshType::VariableDz &&
+                            solverChoice.terrain_type == TerrainType::StaticFittedMesh;
+    MultiFab surface_z;
+    if (terrain_nc) {
+        // ba2d retains the 3D box indices and owners, collapsing every box
+        // to k=0. A vertical split would give duplicate slab writers and
+        // leave upper boxes without the bottom nodes needed by diagnostics.
+        AMREX_ALWAYS_ASSERT(z_phys_nd[0] && z_phys_nd[0]->DistributionMap() == dmap[0] &&
+                            z_phys_nd[0]->boxArray() == convert(grids[0], IntVect(1,1,1)));
+        for (int b = 0; b < grids[0].size(); ++b) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+                grids[0][b].length(2) == geom[0].Domain().length(2),
+                "2D static terrain NetCDF output requires full-height boxes");
+        }
+    }
 
     // **********************************************************************************************
     // (Effectively) 2D arrays
@@ -247,20 +262,29 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
             laten_flux_source = applied->rhoqv;
         }
 
-        if (containerHasElement(plot_var_names, "z_surf")) {
+        const bool plot_surface = containerHasElement(plot_var_names, "z_surf");
+        if (plot_surface || terrain_nc) {
+            // Reuse the selected diagnostic, or compute just the coordinate
+            // without adding a variable to the requested output.
+            if (plot_surface) {
+                surface_z = MultiFab(mf[lev], make_alias, mf_comp, 1);
+                ++mf_comp;
+            } else {
+                surface_z.define(ba2d[lev], dmap[lev], 1, 0);
+            }
+            const int bottom = terrain_nc ? klo : 0;
 #ifdef _OPENMP
 #pragma omp parallel if (amrex::Gpu::notInLaunchRegion())
 #endif
-            for ( MFIter mfi(mf[lev],TilingIfNotGPU()); mfi.isValid(); ++mfi)
+            for (MFIter mfi(surface_z, TilingIfNotGPU()); mfi.isValid(); ++mfi)
             {
                 const Box& bx = mfi.tilebox();
-                const Array4<Real>& derdat = mf[lev].array(mfi);
+                const Array4<Real>& z = surface_z.array(mfi);
                 const Array4<const Real>& z_phys_arr = z_phys_nd[lev]->const_array(mfi);
                 ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
-                   derdat(i, j, k, mf_comp) = Compute_Z_AtWFace(i, j, 0, z_phys_arr);
+                    z(i, j, k) = Compute_Z_AtWFace(i, j, bottom, z_phys_arr);
                 });
             }
-            mf_comp++;
         }
 
         if (containerHasElement(plot_var_names, "landmask")) {
@@ -711,11 +735,10 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
 #ifdef ERF_USE_NETCDF
     } else if (plotfile_type == PlotFileType::Netcdf) {
         const int l_which = 0;
-        const bool dated = start_time != 0.0 || ParmParse().contains("start_datetime");
-        const plotfile2d::NetCDFMetadata metadata{
-            output_descriptors,
-            dated ? "seconds since " + getTimestamp(start_time, "%Y-%m-%d %H:%M:%S UTC", false)
-                  : "seconds"
+        const bool dated = terrain_nc ? use_datetime
+                                      : (start_time != 0.0 || ParmParse().contains("start_datetime"));
+        const NCPlotFileMetadata metadata{
+            &output_descriptors, terrain_nc ? &surface_z : nullptr, start_time, dated
         };
         for (int lev = 0; lev <= finest_level; ++lev) {
             const Real* p_lo = my_geom[lev].ProbLo();
@@ -726,9 +749,9 @@ ERF::Write2DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
                             {p_lo[0],p_lo[1],p_lo[2]},
                             {p_hi[0],p_hi[1],p_hi[2]},
                             {dx[0],dx[1],dx[2]}, my_geom[lev].Domain(),
-                            static_cast<Real>(t_new[lev]),
-                            static_cast<Real>(start_bdy_time), solverChoice,
-                            zlevels_stag[lev], &metadata);
+                            terrain_nc ? t_new[lev] : static_cast<Real>(t_new[lev]),
+                            terrain_nc ? start_bdy_time : static_cast<Real>(start_bdy_time),
+                            solverChoice, zlevels_stag[lev], metadata);
         }
 #endif
     } else {

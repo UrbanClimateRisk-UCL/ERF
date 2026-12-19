@@ -265,6 +265,15 @@ ERF::Write3DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
 
     if (ncomp_mf == 0) return;
 
+    const bool terrain_nc = plotfile_type == PlotFileType::Netcdf &&
+                            solverChoice.mesh_type == MeshType::VariableDz;
+    if (terrain_nc) {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(
+            finest_level == 0 && solverChoice.terrain_type == TerrainType::StaticFittedMesh &&
+            z_phys_cc[0] != nullptr,
+            "3D VariableDz NetCDF output requires a single static fitted mesh with cell heights");
+    }
+
     // Lagrangian microphysics with AMR (TwoWay): synchronize the
     // microphysics-owned storage before rebuilding the active moisture state
     // used by the plotfile diagnostics.
@@ -308,9 +317,11 @@ ERF::Write3DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
         mf[lev].define(grids[lev], dmap[lev], ncomp_mf, 0);
     }
 
-    // Vector of MultiFabs for nodal data
+    // Terrain NetCDF uses physical cell heights directly, so it needs no
+    // nodal distortion field for the native AMReX plotfile.
     Vector<MultiFab> mf_nd(finest_level+1);
-    if ( SolverChoice::mesh_type != MeshType::ConstantDz) {
+    const bool need_distortion = !terrain_nc && SolverChoice::mesh_type != MeshType::ConstantDz;
+    if (need_distortion) {
         for (int lev = 0; lev <= finest_level; ++lev) {
             BoxArray nodal_grids(grids[lev]); nodal_grids.surroundingNodes();
             mf_nd[lev].define(nodal_grids, dmap[lev], 3, 0);
@@ -1675,7 +1686,7 @@ ERF::Write3DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
     }
 
     // Fill terrain distortion MF (nu_nd)
-    if (SolverChoice::mesh_type != MeshType::ConstantDz) {
+    if (need_distortion) {
         for (int lev(0); lev <= finest_level; ++lev) {
             MultiFab::Copy(mf_nd[lev],*z_phys_nd[lev],0,2,1,0);
             Real dz = Geom()[lev].CellSizeArray()[2];
@@ -1774,15 +1785,18 @@ ERF::Write3DPlotFile (int which, PlotFileType plotfile_type, Vector<std::string>
 #endif
 #ifdef ERF_USE_NETCDF
         } else if (plotfile_type == PlotFileType::Netcdf) {
-             AMREX_ALWAYS_ASSERT(solverChoice.mesh_type != MeshType::VariableDz);
              int lev   = 0;
              int l_which = 0;
              const Real* p_lo = geom[lev].ProbLo();
              const Real* p_hi = geom[lev].ProbHi();
              const auto dx    = geom[lev].CellSize();
+             const NCPlotFileMetadata metadata{
+                 nullptr, terrain_nc ? z_phys_cc[lev].get() : nullptr, start_time, use_datetime
+             };
              writeNCPlotFile(lev, l_which, plotfilename, GetVecOfConstPtrs(mf), varnames, istep,
                              {p_lo[0],p_lo[1],p_lo[2]},{p_hi[0],p_hi[1],p_hi[2]}, {dx[0],dx[1],dx[2]},
-                             geom[lev].Domain(), tnew, start_bdy_time, solverChoice, zlevels_stag[lev]);
+                             geom[lev].Domain(), terrain_nc ? t_new[lev] : tnew, start_bdy_time,
+                             solverChoice, zlevels_stag[lev], metadata);
 #endif
         } else {
             // Here we assume the plotfile_type is PlotFileType::None

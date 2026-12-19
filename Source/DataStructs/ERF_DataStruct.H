@@ -673,11 +673,11 @@ struct SolverChoice {
         // Which approach to nudging the moist variables in the boundary region?
         pp.query("bdy_moist_nudge_type",bdy_moist_nudge_type);
 
-        // Opt-in dry-density (Rho) lateral boundary imposition & Davies relaxation from wrfbdy
+        // Opt-in dry-density lateral imposition and Davies relaxation
         pp.query("real_bdy_nudge_rho",real_bdy_nudge_rho);
         if (real_bdy_nudge_rho) {
-            if (!use_real_bcs || init_type != InitType::WRFInput) {
-                amrex::Error("erf.real_bdy_nudge_rho=true requires erf.use_real_bcs=true and erf.init_type=WRFInput");
+            if (!use_real_bcs || (init_type != InitType::WRFInput && init_type != InitType::Metgrid)) {
+                amrex::Error("erf.real_bdy_nudge_rho=true requires real WRFInput or Metgrid boundaries");
             }
             if (terrain_type == TerrainType::MovingFittedMesh) {
                 amrex::Error("erf.real_bdy_nudge_rho=true is not supported with terrain_type=MovingFittedMesh");
@@ -1486,7 +1486,7 @@ struct SolverChoice {
     // Which approach to nudging the moist variables in the boundary region?
     int bdy_moist_nudge_type = 0;
 
-    // Impose and Davies-relax dry-air density (Rho_comp) from wrfbdy WRFBdyVars::R?
+    // Impose and Davies-relax dry-air density from WRFInput or Metgrid.
     bool real_bdy_nudge_rho {false};
 
     // Use forest canopy model?

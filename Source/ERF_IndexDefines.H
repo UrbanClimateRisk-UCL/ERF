@@ -148,8 +148,13 @@ namespace MetGridBdyVars {
         V  = 1,
         T  = 2,
         QV = 3,
+        R  = WRFBdyVars::R, // optional dry density, shared with the real-boundary kernels
         NumTypes
     };
+    // Retain the three- and four-field cache layouts when density is off.
+    constexpr int count (bool moist, bool density) {
+        return density ? R + 1 : (moist ? QV + 1 : T + 1);
+    }
 }
 
 namespace MetGridTmpSrcVars {

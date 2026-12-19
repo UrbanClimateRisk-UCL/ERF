@@ -23,6 +23,7 @@ public:
                              const amrex::Real&, const int&, const bool,
                              const amrex::MultiFab*) override;
 
+    void Lsm_Validate_LandMask (const amrex::iMultiFab*) const override;
     int Lsm_Data_Size () override { return Count; }
     amrex::MultiFab* Lsm_Data_Ptr (const int& n) override { return &fields.at(n); }
     std::string Lsm_DataName (const int& n) override { return names.at(n); }
@@ -56,15 +57,23 @@ private:
     amrex::Geometry surface;
     using Column = std::pair<int,int>;
     using Context = std::unique_ptr<void, decltype(&erf_suews_destroy)>;
-    std::map<Column, Context> columns;
+    struct ColumnState {
+        int grid_id;
+        Context context;
+    };
+    std::map<Column, ColumnState> columns;
     amrex::MultiFab drag;
+    // Derived from ERF's static nodal heights on first advance, including after restart.
+    amrex::MultiFab terrain;
     amrex::Vector<amrex::Real> prescribed_sw, prescribed_lw, prescribed_rain;
-    std::string yaml;
+    std::string yaml, grid_file;
     std::time_t epoch{};
     int grid_id{}, steps{}, stride{}, offset{};
+    int radiation_stride = 1;
     double dt{}, dz{}, cp{}, height{};
-    bool feedback{}, radiation{}, diagnostics{};
+    bool feedback{}, radiation{}, diagnostics{}, metgrid{};
 
+    void init_terrain (const amrex::MultiFab&, const amrex::MultiFab&);
     void apply_fluxes (amrex::MultiFab&, amrex::MultiFab&, amrex::MultiFab&);
     void exchange (const amrex::MultiFab&, const amrex::MultiFab&, const amrex::MultiFab&,
                    const SurfacePrecipAccumulationSource&);

@@ -29,8 +29,8 @@ urban fraction would double count some surfaces. ERF calls the library
 through a C interface. Python prepares the case and scores the output
 outside the time loop.
 
-Every 300 s ERF samples the lowest cell for wind speed, air temperature,
-relative humidity and pressure. It sends the interval end time, these four
+Every 300 s ERF samples wind, air temperature, relative humidity and
+pressure at the configured height. It sends the interval end time, these four
 values, mean downwelling shortwave and longwave radiation and accumulated
 rain depth. The ERF adapter advances SUEWS and returns 14 quantities.
 
@@ -39,25 +39,26 @@ With ``erf.suews.feedback = true``, ERF holds the new fluxes over the
 changes water vapour. Friction velocity sets the drag opposing the
 wind. Latent heat flux (QE) is a diagnostic. Applying it again would count evaporation twice.
 The first interval has no surface feedback. ERF saves the pending fluxes
-in its checkpoints. The London case prescribes incoming radiation.
+in its checkpoints. The tower case prescribes incoming radiation.
 With feedback enabled and interactive RRTMGP radiation, ERF also uses
 albedo and the radiative temperature inferred from outgoing longwave
 radiation.
 
 .. _SUEWSLondon:
 
-Run the London example
-----------------------
+Run the London tower example
+----------------------------
 
 The King's College London tower (KSSW) is ``UK-KCL`` in the case scripts.
 ERF runs a flat, periodic grid of 4 × 4 identical columns. The first cell
 centre is at the tower height of 50.3 m. ERF takes 30 steps of 10 s per
 exchange and nudges horizontal winds and potential temperature towards
 tower-based profiles. These columns represent one site in an idealised
-atmosphere. The supported configuration uses one flat, all-land grid
+atmosphere. This configuration uses one flat, all-land grid
 without refinement, periodic horizontal boundaries, Kessler microphysics and an
 unforced lower slip wall. The wall prevents a second surface flux from
-being applied. See the
+being applied. For spatially varying terrain and surface properties, see
+:ref:`SUEWSRegion`. See the
 `short regression case <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS>`_
 for the detailed restrictions.
 
@@ -345,6 +346,101 @@ us about the cause. The
 `UK experiment guide <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS_UK>`_
 details the site assumptions and the full two-site comparison.
 
+.. _SUEWSRegion:
+
+Run a three-dimensional London case
+-----------------------------------
+
+How much does the atmosphere change if the same area of roofs, trees and
+water is distributed differently across London? The
+`regional example <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS_London>`_
+compares two runs on a single 36 × 24 × 40 mesh. The horizontal spacing is
+1 km. Winds, moisture and temperature can evolve in all three directions.
+Both runs use WPS terrain and six-hourly ERA5 lateral forcing. In the
+control, the 448 interior cells share one land composition and one hourly
+heat profile. Their total cover areas and hourly heat supply match the
+mapped case. The 416 cells in the lateral bands keep their mapped inputs.
+
+Selecting sites
+~~~~~~~~~~~~~~~
+
+To give different cells different properties, replace
+``erf.suews.grid_id`` with ``erf.suews.grid_file``. The file supplies a
+positive integer ``suews_grid_id(y,x)`` for every ERF horizontal cell in
+increasing grid-index order. Values must fit a signed 32-bit integer.
+Use one resolved YAML containing all the requested sites or a filename
+with one ``{grid_id}`` placeholder. Repeated IDs share input parameters.
+Each cell still has its own evolving state.
+
+.. code-block:: text
+
+   erf.land_surface_model = SUEWS
+   erf.suews.grid_file = "../../setups/mapped/sites.nc"
+   erf.suews.yaml = "../../setups/mapped/sites/site_{grid_id}.yml"
+   erf.suews.height = 80
+   erf.suews.feedback = true
+
+This configuration uses ``erf.init_type = Metgrid`` on a static fitted mesh.
+ERF interpolates primitive variables between the two lowest cell centres
+at 80 m above the local ground. The update uses the actual depth of the
+bottom layer. The slip wall provides no competing heat, water or momentum
+source. All columns must have ``LANDMASK = 1``. Thames water is a fraction
+within SUEWS. This example does not support an ocean mask, moving terrain,
+refinement, a separate canopy drag scheme or MOST.
+
+Running and reading the comparison
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Start from the library, MPI NetCDF build and tower files above. The
+`regional guide <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS_London/README.md>`_
+lists the additional Python dependencies and WPS inputs. Set ``WPS`` and
+``GEOG`` to the installation and geography directories. Use a separate
+regional work directory. The first run needs only two analyses. Downloading
+the global source chunks can take much longer than running this short test.
+
+.. code-block:: bash
+
+   REG=Exec/RegTests/SUEWS_London
+   export WORK="$RUN/region" SUEWS_ROOT="$SRC" EXE INPUTS WPS GEOG
+   uv pip install pyproj 'shapely>=2' 'zarr>=3' gcsfs
+   make -C "$REG" tower site-data
+   make -C "$REG" analyses wps weather HOURS=6
+   make -C "$REG" sites
+   make -C "$REG" run verify product replay
+
+Open ``$WORK/tower/mapped-true/``. At step 180, ``atmos00180_d01.nc``
+contains all 40 layers. ``surface00180_d01.nc`` contains the exchange
+ending at 00:30 UTC. To recover the local height above ground subtract
+``z_surf`` from ``z_phys``. In the derived ``analysis.nc``,
+``suews_qh[0,12,17]`` averages six returned fluxes at the cell nearest KCL.
+The first index is time and the final two are y and x. The applied flux
+``suews_qh_applied`` lags by one exchange. The variable
+``temp[0,:,12,17]`` is an instantaneous profile in K at five heights.
+
+.. code-block:: bash
+
+   make -C "$REG" perturb
+   head -n 7 "$WORK/perturb/response.csv"
+
+This two-hour test changes nine hourly heat profiles near KCL and no other
+inputs. The first returned fluxes differ only inside that patch. The
+atmosphere first responds during the following interval. Compare the
+temperature changes outside the patch in the first and second layers.
+The response includes horizontal transport, mixing and pressure adjustment.
+
+The regional guide also gives an eight-day protocol, prescribed and
+interactive radiation, and a feedback-off control. The prescribed runs use
+one tower radiation series across London. RRTMGP computes radiation over
+each column and heats the atmosphere. Compare land configurations within
+each radiation experiment first. The 2015 land sample and 2010s heat
+climatology do not provide contemporaneous surface observations for August
+2012. Spatial sensitivity and agreement with the tower are separate tests.
+
+For a change to SUEWS or its adapter, run the
+:ref:`regional upgrade checks <SUEWSRegionUpgrade>` before comparing tower scores.
+
+.. _SUEWSUpgrade:
+
 When updating SUEWS
 -------------------
 
@@ -358,7 +454,10 @@ records, increment both ``ERF_SUEWS_ABI`` and the version returned by
 ``erf_suews_abi_version()``.
 
 When testing a new revision, change the adapter's ``SUEWS_REVISION`` file.
-The library build and both regression cases read the same revision.
+Keep the previous build and its inputs for comparison. Repeat the
+:ref:`build steps <SUEWSLondon>` in a fresh ERF checkout with the new pin,
+a separate ``RUN``, a matching SuPy environment and a new library prefix.
+The library build and the regression cases share the pin.
 Update the pinned links in the adapter and case README files. A different
 C interface also needs a review of the consuming code in ``ERF_SUEWS.cpp``.
 
@@ -383,7 +482,102 @@ two MPI slots. Set ``MPIEXEC`` if the launcher differs from ``mpiexec``.
        KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/host-check"
    make -C Exec/RegTests/SUEWS check-output EXE="$EXE" \
        KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/output-check"
+   make -C Exec/RegTests/SUEWS check-map EXE="$EXE" \
+       KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/map-check"
+   make -C Exec/RegTests/SUEWS check-metgrid EXE="$EXE" \
+       KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/metgrid-check"
+   make -C Exec/RegTests/SUEWS ranks EXE="$EXE" \
+       KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/rank-check"
 
-The restart test uses a separate 40 m fixture. Keep the original library and
-YAML for continuing an existing run. The adapter rejects a checkpoint
-from a different SUEWS revision or a changed YAML file.
+``check-metgrid`` resumes a rainy fitted-mesh run on one rank after a
+two-rank checkpoint. ``ranks`` compares all 64 final column states and
+128 resumed exchanges in a separate case. Keep the original library and
+YAML to continue an existing run. The adapter rejects a checkpoint from
+a different SUEWS revision or a changed YAML file.
+
+.. _SUEWSRegionUpgrade:
+
+Check an upgrade against three-dimensional London
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Hold the weather, land data and tower records fixed. Use the dependencies
+and raw ``INPUTS`` from :ref:`the regional case <SUEWSRegion>`. Set ``REF``
+to its prepared work directory. The example assumes the same 1 km grid
+and WPS processing. If either changes, repeat the weather preparation and
+test that change separately. The reference run uses the 24 hourly
+AH4GUC grids for August. Check the values in UTC order, independent of
+the packaging of the NumPy archive. If the check fails, inspect the input
+files before attributing a change in QH to SUEWS.
+
+.. code-block:: bash
+
+   python - "$INPUTS/heat/august.npz" <<'PY'
+   import hashlib, sys
+   import numpy as np
+   with np.load(sys.argv[1]) as data:
+       heat = np.asarray(data["flux"], dtype="<f8")
+   expected = "e670ebb07fede5304fb19d795df515e0f4d0e695d1b1592f98387fb60b4a7d4d"
+   if heat.shape != (24, 38, 75) or hashlib.sha256(heat.tobytes()).hexdigest() != expected:
+       raise SystemExit("London AH4GUC data differ from the reference case")
+   PY
+
+Rebuild the tower configuration, grid map and site YAML with the candidate
+version. Start each run from time zero. The Metgrid pressure and map
+factor handling also affects runs with other land schemes. See the
+:ref:`Metgrid input requirements <MetgridInputRequirements>` before
+reusing boundary files.
+
+.. code-block:: bash
+
+   REG=Exec/RegTests/SUEWS_London
+   REF=${REF:-"$RUN/region"}
+   export WORK="$RUN/upgrade-3d" SUEWS_ROOT="$SRC" EXE INPUTS
+   make -C "$REG" check-analysis
+   mkdir "$WORK"
+   mkdir "$WORK/weather"
+   cp "$REF/weather/geo_em.d01.nc" "$WORK/weather/"
+   cp -R "$REF/met" "$WORK/"
+   make -C "$REG" tower sites
+   for feedback in false true; do
+       for variant in mapped interior_mean; do
+           make -C "$REG" run product MINUTES=30 \
+               VARIANT="$variant" FEEDBACK="$feedback" \
+               RUN="$WORK/short/$variant-$feedback"
+       done
+       python "$REG/contrast.py" "$WORK/short" --minutes 30 --skip 0 \
+           --feedback "$feedback"
+   done
+   make -C "$REG" replay RUN="$WORK/short/mapped-true" MINUTES=30
+   make -C "$REG" perturb
+
+**Check the exchange first.** ``product`` verifies the native NetCDF
+files before writing ``analysis.nc`` and ``verification.json`` in each run
+directory. Expect six exchanges over 864 columns. Check grid IDs, the
+80 m forcing, rain increments and the heat and water added to ERF.
+With feedback enabled, the first applied heat is zero. The second
+interval applies the first interval's returned sensible heat flux.
+
+**Replay the same forcing.** In ``$WORK/short/mapped-true/replay/``,
+inspect each ``site_*/equivalence.csv`` and ``kernel_warnings.csv``.
+SuPy at the candidate revision receives the recorded five-minute inputs
+at sites 450, 449, 188 and 428. Require zero failures across all 14 outputs
+at each site. The allowed absolute difference is
+``1e-8 + 1e-10 * abs(reference)`` in each field's units. Investigate the
+first differing exchange, including its UTC label, units, site and state,
+before changing the pin used for production.
+
+**Check what reaches the air.** Read ``mapped_vs_interior_mean_*.csv``
+under ``$WORK/short``. With feedback off the surfaces should give different
+QH but identical atmospheric fields and forcing. With feedback on the
+80 m air temperatures should diverge. The nine-cell ``perturb`` test
+checks where the first change occurs and when it reaches the atmosphere.
+
+**Then compare versions.** Repeat the
+`eight-day experiment <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS_London/README.md#full-eight-day-comparison>`_
+for both revisions with 198 hours of weather and 11,520 simulated minutes.
+Discard the first day for scoring. Compare mapped minus interior mean
+within each radiation setup before comparing revisions. Record the ERF
+and SUEWS revisions, input checksums, paired sample count, KCL QH bias
+and mean absolute error alongside the spatial contrasts. A change in
+tower bias can coexist with an exact replay. Use the tower-forced
+``controls`` to investigate land and heat assumptions separately.
