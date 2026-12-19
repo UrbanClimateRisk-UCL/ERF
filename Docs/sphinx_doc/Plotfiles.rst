@@ -99,6 +99,13 @@ To obtain heights above ground subtract the local ground elevation.
 The :ref:`London regional example <SUEWSRegion>` also requests
 ``z_phys``, ``z_surf``, ``lat_m`` and ``lon_m`` for analysis.
 
+On a single static fitted level (``VariableDz``), 2D NetCDF output
+requires full-height boxes for every land scheme. Set
+``amr.max_grid_size_z`` to at least the number of vertical cells and
+split the domain horizontally. London uses 64 for 40 vertical cells.
+Read ``current_time`` together with ``current_time_units`` for elapsed
+seconds and, in dated simulations, the UTC origin.
+
 Subvolume output uses the native AMReX single-level plotfile writer. The
 standard 3D and 2D format parameters do not select a NetCDF subvolume format.
 

@@ -223,6 +223,11 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
     simulate(exe, root, "wrong_density", "erf.restart=../on/chk00225",
              "erf.erfbdy_file=../on/erfbdy", "erf.real_bdy_nudge_rho=false",
              error="Regenerate erfbdy")
+    # A fresh Metgrid column starts at the ground even without a land
+    # scheme, density nudging or surface output.
+    simulate(exe, root, "split_column", "erf.land_surface_model=None",
+             "erf.real_bdy_nudge_rho=false", "erf.plot2d_int_1=-1",
+             "amr.max_grid_size_z=4", error="Metgrid requires full-height boxes")
     simulate(exe, root, "too_high", "erf.terrain_z_levels=0 100 180 260 340 440 620 850 1120",
              error="unbracketed measurement height")
     with Dataset(root / "next.nc", "r+") as ds:

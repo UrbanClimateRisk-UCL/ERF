@@ -129,6 +129,11 @@ affects stretched meshes and terrain-fitted meshes even without explicit stretch
     timestamp. A minimum of two files are required to derive lateral
     boundary conditions.
 
+  - Metgrid integrates density upwards from the surface in each grid
+    box, even with density nudging disabled. Keep each column in a
+    single box. Set ``amr.max_grid_size_z`` to at least the number of
+    vertical cells and split the domain horizontally.
+
   - These requirements apply to all land schemes. Moist simulations
     require relative humidity (``RH`` in per cent) at every level. ERF
     now recognises surface pressure (``PSFC``) and the complete set of
