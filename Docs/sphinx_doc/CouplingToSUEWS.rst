@@ -436,6 +436,9 @@ each radiation experiment first. The 2015 land sample and 2010s heat
 climatology do not provide contemporaneous surface observations for August
 2012. Spatial sensitivity and agreement with the tower are separate tests.
 
+For a change to SUEWS or its adapter, run the
+:ref:`regional upgrade checks <SUEWSRegionUpgrade>` before comparing tower scores.
+
 .. _SUEWSCUDA:
 
 Run the same case with CUDA
@@ -507,6 +510,7 @@ backends. Compare the same grid, duration and output frequency. Include
 start-up and file writes when measuring turnaround. A single GPU can
 spend much of a small case waiting for host calls, synchronisation and
 I/O. The library timing alone cannot predict the speed of the full run.
+.. _SUEWSUpgrade:
 
 When updating SUEWS
 -------------------
@@ -523,7 +527,10 @@ preserve the scalar ABI and use the same state. Keep the installed header and sh
 library from the same build.
 
 When testing a new revision, change the adapter's ``SUEWS_REVISION`` file.
-The library build and both regression cases read the same revision.
+Keep the previous build and its inputs for comparison. Repeat the
+:ref:`build steps <SUEWSLondon>` in a fresh ERF checkout with the new pin,
+a separate ``RUN``, a matching SuPy environment and a new library prefix.
+The library build and the regression cases share the pin.
 Update the pinned links in the adapter and case README files. A different
 C interface also needs a review of the consuming code in ``ERF_SUEWS.cpp``.
 
@@ -552,7 +559,78 @@ two MPI slots. Set ``MPIEXEC`` if the launcher differs from ``mpiexec``.
        KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/map-check"
    make -C Exec/RegTests/SUEWS check-metgrid EXE="$EXE" \
        KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/metgrid-check"
+   make -C Exec/RegTests/SUEWS ranks EXE="$EXE" \
+       KCL="$PWD/$ADAPTER/target/kcl.yml" OUTPUT="$RUN/rank-check"
 
-The restart test uses a separate 40 m fixture. Keep the original library and
-YAML for continuing an existing run. The adapter rejects a checkpoint
-from a different SUEWS revision or a changed YAML file.
+``check-metgrid`` resumes a rainy fitted-mesh run on one rank after a
+two-rank checkpoint. ``ranks`` compares all 64 final column states and
+128 resumed exchanges in a separate case. Keep the original library and
+YAML to continue an existing run. The adapter rejects a checkpoint from
+a different SUEWS revision or a changed YAML file.
+
+.. _SUEWSRegionUpgrade:
+
+Check an upgrade against three-dimensional London
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Hold the weather, land data and tower records fixed. Use the dependencies
+and raw ``INPUTS`` from :ref:`the regional case <SUEWSRegion>`. Set ``REF``
+to its prepared work directory. The example assumes the same 1 km grid
+and WPS processing. If either changes, repeat the weather preparation and
+test that change separately. Rebuild the tower configuration, grid map
+and site YAML with the candidate version. Start each run from time zero.
+
+.. code-block:: bash
+
+   REG=Exec/RegTests/SUEWS_London
+   REF=${REF:-"$RUN/region"}
+   export WORK="$RUN/upgrade-3d" SUEWS_ROOT="$SRC" EXE INPUTS
+   make -C "$REG" check-analysis
+   mkdir "$WORK"
+   mkdir "$WORK/weather"
+   cp "$REF/weather/geo_em.d01.nc" "$WORK/weather/"
+   cp -R "$REF/met" "$WORK/"
+   make -C "$REG" tower sites
+   for feedback in false true; do
+       for variant in mapped interior_mean; do
+           make -C "$REG" run product MINUTES=30 \
+               VARIANT="$variant" FEEDBACK="$feedback" \
+               RUN="$WORK/short/$variant-$feedback"
+       done
+       python "$REG/contrast.py" "$WORK/short" --minutes 30 --skip 0 \
+           --feedback "$feedback"
+   done
+   make -C "$REG" replay RUN="$WORK/short/mapped-true" MINUTES=30
+   make -C "$REG" perturb
+
+**Check the exchange first.** ``product`` verifies the native NetCDF
+files before writing ``analysis.nc`` and ``verification.json`` in each run
+directory. Expect six exchanges over 864 columns. Check grid IDs, the
+80 m forcing, rain increments and the heat and water added to ERF.
+With feedback enabled, the first applied heat is zero. The second
+interval applies the first interval's returned sensible heat flux.
+
+**Replay the same forcing.** In ``$WORK/short/mapped-true/replay/``,
+inspect each ``site_*/equivalence.csv`` and ``kernel_warnings.csv``.
+SuPy at the candidate revision receives the recorded five-minute inputs
+at sites 450, 449, 188 and 428. Require zero failures across all 14 outputs
+at each site. The allowed absolute difference is
+``1e-8 + 1e-10 * abs(reference)`` in each field's units. Investigate the
+first differing exchange, including its UTC label, units, site and state,
+before changing the pin used for production.
+
+**Check what reaches the air.** Read ``mapped_vs_interior_mean_*.csv``
+under ``$WORK/short``. With feedback off the surfaces should give different
+QH but identical atmospheric fields and forcing. With feedback on the
+80 m air temperatures should diverge. The nine-cell ``perturb`` test
+checks where the first change occurs and when it reaches the atmosphere.
+
+**Then compare versions.** Repeat the
+`eight-day experiment <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS_London/README.md#full-eight-day-comparison>`_
+for both revisions with 198 hours of weather and 11,520 simulated minutes.
+Discard the first day for scoring. Compare mapped minus interior mean
+within each radiation setup before comparing revisions. Record the ERF
+and SUEWS revisions, input checksums, paired sample count, KCL QH bias
+and mean absolute error alongside the spatial contrasts. A change in
+tower bias can coexist with an exact replay. Use the tower-forced
+``controls`` to investigate land and heat assumptions separately.

@@ -39,9 +39,13 @@ bool result_is_valid_for_output (amrex::Real value, int output_comp) noexcept
         output_comp == NoahmpOutputComp::o_noahmp_q2m_bare) {
         return value >= amrex::Real(0.0);
     }
-    if (output_comp == NoahmpOutputComp::o_noahmp_t2m_urb) {
+    if (output_comp == NoahmpOutputComp::o_noahmp_t2m_urb ||
+        output_comp == NoahmpOutputComp::o_noahmp_tt_urb ||
+        output_comp == NoahmpOutputComp::o_noahmp_tvg_urb) {
         return value > amrex::Real(0.0);
     }
+    // o_noahmp_et_tree_urb / o_noahmp_et_vg_urb: signed (dew and canopy
+    // condensation are negative), so only the generic sentinel rule applies.
     if (output_comp == NoahmpOutputComp::o_noahmp_q2m_urb) {
         // SLUCM Q2_URB2D is specific humidity in [0, 1); converted to mixing ratio on copy.
         return value >= amrex::Real(0.0) && value < amrex::Real(1.0);

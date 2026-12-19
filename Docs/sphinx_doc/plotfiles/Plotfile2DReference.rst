@@ -366,6 +366,26 @@ configuration and runtime details that cannot be inferred from metadata alone.
      - ``1``
      - ``FillMinus999WhenUnavailable``
      - Noah-MP vegetation fraction
+   * - ``noahmp_urban_tree_temperature``
+     - ``LandSurface``
+     - ``K``
+     - ``FillMinus999WhenUnavailable``
+     - SLUCM in-canyon tree (leaf) temperature; urban cells with TREEOPTION = 1 only
+   * - ``noahmp_urban_vegetated_ground_temperature``
+     - ``LandSurface``
+     - ``K``
+     - ``FillMinus999WhenUnavailable``
+     - SLUCM in-canyon vegetated-ground surface temperature; urban cells with TREEOPTION = 1 only
+   * - ``noahmp_urban_tree_evapotranspiration``
+     - ``LandSurface``
+     - ``kg m^-2 s^-1``
+     - ``FillMinus999WhenUnavailable``
+     - SLUCM in-canyon tree transpiration per unit urban-tile area; urban cells with TREEOPTION = 1 only
+   * - ``noahmp_urban_vegetated_ground_evapotranspiration``
+     - ``LandSurface``
+     - ``kg m^-2 s^-1``
+     - ``FillMinus999WhenUnavailable``
+     - SLUCM in-canyon vegetated-ground evapotranspiration per unit urban-tile area; urban cells with TREEOPTION = 1 only
    * - ``temperature_2m``
      - ``LandSurface``
      - ``K``
@@ -603,7 +623,7 @@ The selection contract and the value written after selection are separate:
    * - ``integrated_qc``, ``integrated_qi``, ``integrated_qr``, ``integrated_qs``, ``integrated_qg``
      - Selectable: the active moisture model exposes the corresponding conserved mass component.
      - Value: the corresponding column water path. An unsupported species is skipped during request validation.
-   * - Fixed land-surface provider names from ``t_sfc`` through ``noahmp_vegetation_fraction``
+   * - Fixed land-surface provider names from ``t_sfc`` through ``noahmp_urban_vegetated_ground_evapotranspiration``
      - The active land-surface inventory contains the exact name. With an empty inventory, only Noah-MP can select this group.
      - Value: finite provider values pass through when valid; absent, nonfinite, or sentinel values become ``-999``. Valid zero and signed values pass through when the field permits them. Raw fields never use MOST fallback.
    * - ``temperature_2m``

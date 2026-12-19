@@ -146,6 +146,10 @@ Noah-MP ``HFX`` gates the following Noah-MP return fields:
    noahmp_water_vapor_mixing_ratio_2m_vegetated
    noahmp_water_vapor_mixing_ratio_2m_bare
    noahmp_vegetation_fraction
+   noahmp_urban_tree_temperature
+   noahmp_urban_vegetated_ground_temperature
+   noahmp_urban_tree_evapotranspiration
+   noahmp_urban_vegetated_ground_evapotranspiration
 
 It also gates Noah-MP surface-flux results and runtime soil result fields. The
 gate rejects nonfinite values and the provider sentinel; it is not a positivity
