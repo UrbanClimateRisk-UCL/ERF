@@ -78,6 +78,10 @@ invalid cases must fail with the expected diagnostic.
 
 ## NVIDIA GPU execution
 
+For a library, compiler or device change, see the
+[CUDA upgrade checks](../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-a-cuda-upgrade)
+for a two-worker restart and a paired London simulation.
+
 ERF uses AMReX for the atmospheric update, extraction of near-surface
 weather, and application of heat, water and momentum. Every 300 s each MPI
 rank gathers its columns into one persistent buffer. It copies these inputs

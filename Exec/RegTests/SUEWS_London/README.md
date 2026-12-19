@@ -93,6 +93,9 @@ make -C "$REG" run verify product replay EXE="$GPU_EXE" RANKS=1 \
     ERF_ARGS="amrex.the_arena_init_size=268435456 amrex.use_gpu_aware_mpi=0"
 ```
 
+For a new build, follow the
+[paired CPU and CUDA checks](../../../Docs/sphinx_doc/CouplingToSUEWS.rst#check-a-cuda-upgrade)
+to compare the native fields at the same exchange times.
 Check for CUDA initialisation in `$WORK/cuda/mapped-true/run.log`. The
 native output names and the analysis recipe are unchanged. The atmosphere
 runs on the GPU and the external SUEWS library runs on the host.

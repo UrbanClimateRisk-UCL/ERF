@@ -461,10 +461,13 @@ one visible GPU for this test. Match the compiler and CUDA toolkit to
 the host. Set ``arch=80`` for an A100 or ``arch=90`` for an H100 or GH200.
 On an Arm host, rebuild the library and its dependencies for AArch64
 using the same source revisions. Keep the two ERF build trees separate.
+For a modular toolkit, check that the compiler can find the CUDA runtime,
+cuRAND, cuSPARSE and ``cuda_profiler_api.h``. Point ``CUDACXX`` and
+``CUDAToolkit_ROOT`` at the compiler and toolkit from the same installation.
 
 .. code-block:: bash
 
-   arch=80
+   arch=${arch:-80}
    gpu_case=Exec/RegTests/SUEWS
    GPU_EXE="$RUN/cuda/Exec/erf_exec"
    nc="-DNETCDF_INCLUDES=$inc -DNETCDF_LIBRARIES_C=$lib/libnetcdf.so"
@@ -510,6 +513,9 @@ backends. Compare the same grid, duration and output frequency. Include
 start-up and file writes when measuring turnaround. A single GPU can
 spend much of a small case waiting for host calls, synchronisation and
 I/O. The library timing alone cannot predict the speed of the full run.
+After a change to the library, ERF, AMReX or the toolchain, follow the
+:ref:`CUDA upgrade checks <SUEWSCUDAUpgrade>`.
+
 .. _SUEWSUpgrade:
 
 When updating SUEWS
@@ -522,9 +528,9 @@ bridge, the resolved YAML or the native state may require adapter changes
 even if the C interface stays the same. ERF checks the library's ABI
 version at start-up. For incompatible changes to the C functions or
 records, increment both ``ERF_SUEWS_ABI`` and the version returned by
-``erf_suews_abi_version()``. The optional batch entry points for creating and advancing columns
-preserve the scalar ABI and use the same state. Keep the installed header and shared
-library from the same build.
+``erf_suews_abi_version()``. The optional batch entry points for creating
+and advancing columns preserve the scalar ABI and use the same state.
+Keep the installed header and shared library from the same build.
 
 When testing a new revision, change the adapter's ``SUEWS_REVISION`` file.
 Keep the previous build and its inputs for comparison. Repeat the
@@ -634,3 +640,105 @@ and SUEWS revisions, input checksums, paired sample count, KCL QH bias
 and mean absolute error alongside the spatial contrasts. A change in
 tower bias can coexist with an exact replay. Use the tower-forced
 ``controls`` to investigate land and heat assumptions separately.
+
+.. _SUEWSCUDAUpgrade:
+
+Check a CUDA upgrade
+~~~~~~~~~~~~~~~~~~~~
+
+**Start with one change.** Record the ERF and SUEWS revisions, submodule
+commits, compiler, CUDA toolkit, driver and device. Rebuild the
+double-precision MPI and NetCDF executables in separate directories on
+the target host. Use one installation of the external library for both.
+Run the :ref:`CPU checks <SUEWSUpgrade>` and the
+:ref:`single-worker CUDA example <SUEWSCUDA>` first. Check that both
+``*-ldd.log`` files under ``$RUN/compare-cuda`` resolve
+``liberf_suews.so`` to ``$PREFIX/lib``.
+
+**Exercise the batch interface.** Use the matching header and library
+with batch support. Give one rank at least two available CPU cores and
+one visible GPU. Confirm that the MPI launcher allows the rank to use
+both cores. Keep the same shell and use new output directories.
+
+.. code-block:: bash
+
+   make -C "$ADAPTER" check SUEWS_ROOT="$SRC" PREFIX="$PREFIX" WORKERS=2
+   KCL="$PWD/$ADAPTER/target/kcl.yml"
+   make -C "$gpu_case" check-map EXE="$EXE" KCL="$KCL" \
+       WORKERS=2 OUTPUT="$RUN/map-workers"
+   make -C "$gpu_case" check-accelerator EXE="$EXE" GPU_EXE="$GPU_EXE" \
+       KCL="$KCL" WORKERS=2 OUTPUT="$RUN/cuda-workers"
+
+The accelerator check compares a single-worker CPU run with a two-worker
+CUDA run. It restarts the latter at step 225 with one worker. The resumed
+fields and column states must reproduce the uninterrupted CUDA run exactly.
+The two deliberate stress failures must stop at step 226. The short
+CPU versus CUDA tests require exact clocks and site IDs. For continuous
+fields the
+`comparison script <https://github.com/UrbanClimateRisk-UCL/ERF/blob/development/Exec/RegTests/SUEWS/check_accelerator.py>`_
+specifies a separate absolute tolerance per field and a relative tolerance
+of 10⁻⁸. For interactive radiation, rebuild both executables with
+``RRTMGP=ON`` and repeat ``check-accelerator`` with ``RRTMGP=ON`` and a
+fresh ``OUTPUT``. This exercises RRTMGP in the fitted-mesh test.
+
+**Compare the same 30 minutes in London.** Use the regenerated
+:ref:`regional inputs <SUEWSRegionUpgrade>`. Keep one rank, two host
+workers, identical boxes and prescribed radiation on each backend.
+``product`` checks the exchange budgets and ``replay`` tests each run
+against SuPy with its own recorded forcing.
+
+.. code-block:: bash
+
+   export WORK="$RUN/upgrade-3d" SUEWS_ROOT="$SRC"
+   REG=Exec/RegTests/SUEWS_London
+   make -C "$REG" run product replay RANKS=1 MINUTES=30 \
+       EXE="$EXE" RUN="$WORK/pair/cpu" ERF_ARGS="erf.suews.workers=2"
+   make -C "$REG" run product replay RANKS=1 MINUTES=30 \
+       EXE="$GPU_EXE" RUN="$WORK/pair/cuda" \
+       ERF_ARGS="erf.suews.workers=2 amrex.the_arena_init_size=268435456 amrex.use_gpu_aware_mpi=0"
+   grep -F 'CUDA initialized with 1 device.' "$WORK/pair/cuda/run.log"
+   grep -F 'workers per rank = 2' "$WORK/pair/cpu/run.log"
+   grep -F 'workers per rank = 2' "$WORK/pair/cuda/run.log"
+
+Check the native files before rounding to the 32-bit analysis product.
+This example compares the six surface exchanges and the final 3D air
+temperature and water vapour. The file suffix counts 10 s steps.
+
+.. code-block:: bash
+
+   python - "$REG" "$WORK/pair" <<'PY'
+   import sys
+   from pathlib import Path
+   import numpy as np
+   sys.path.insert(0, sys.argv[1])
+   from verify import snapshot
+
+   pair = Path(sys.argv[2])
+   def compare(step, surface, limits):
+       cpu, gpu = (snapshot(pair / name, step, surface) for name in ("cpu", "cuda"))
+       for key, floor in limits.items():
+           label = f"step {step} {key}"
+           if floor is None:
+               np.testing.assert_array_equal(gpu[key], cpu[key], err_msg=label)
+           else:
+               np.testing.assert_allclose(gpu[key], cpu[key], atol=floor,
+                                          rtol=1e-8, err_msg=label)
+           print(label, np.max(np.abs(gpu[key] - cpu[key])))
+
+   for step in range(30, 181, 30):
+       compare(step, True, {"suews_grid_id": None, "suews_exchange_time": None,
+                            "suews_qh": 1e-7, "suews_qh_applied": 1e-7,
+                            "suews_qe": 1e-7, "suews_rain_mm": 1e-10})
+   compare(180, False, {"temp": 1e-9, "qv": 1e-12})
+   PY
+
+**Measure speed after checking the numbers.** Compare wall time from
+launch to exit, including initialisation and file writes. Keep the CPU
+allocation, simulated duration, mesh, time step, radiation and output
+schedule fixed. Record the ranks, workers, binding and boxes. Alternate
+the run order and report the median times and their CPU to CUDA ratio.
+Use the
+`profiling timers <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS#nvidia-gpu-execution>`_
+to distinguish host library time from transfers. On longer runs report
+how the trajectories diverge, repeat the budget checks and compare tower
+scores. The short-run tolerances apply only to the regression cases.
