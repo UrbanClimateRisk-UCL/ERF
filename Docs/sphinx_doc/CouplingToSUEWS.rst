@@ -675,6 +675,26 @@ Run the :ref:`CPU checks <SUEWSUpgrade>` and the
 ``*-ldd.log`` files under ``$RUN/compare-cuda`` resolve
 ``liberf_suews.so`` to ``$PREFIX/lib``.
 
+**Run the ERF unit tests on the device.** Reuse the CUDA build flags
+from the example above. Initialise GoogleTest and run on one visible
+GPU from a fresh directory. The command sets the initial memory pool
+to 256 MiB and keeps host and device memory separate.
+
+.. code-block:: bash
+
+   git submodule update --init Submodules/googletest
+   make -C "$gpu_case" configure BUILD="$RUN/cuda" SUEWS_ROOT="$PREFIX" NETCDF=ON \
+       CMAKE_FLAGS="$nc $flags -DERF_ENABLE_TINY_PROFILE=ON -DERF_ENABLE_UNIT_TESTS=ON"
+   make -C "$RUN/cuda" -j4 erf_unit_tests
+   mkdir "$RUN/cuda-unit"
+   (cd "$RUN/cuda-unit" && "$RUN/cuda/Tests/Unit/erf_unit_tests" \
+       --gtest_output=xml:results.xml amrex.the_arena_init_size=268435456)
+
+Check for ``CUDA initialized with 1 device.`` and inspect
+``$RUN/cuda-unit/results.xml`` for failures. See :ref:`UnitTests` for
+the other test targets. The coupled checks below exercise the exchange
+and restart paths with the same library.
+
 **Check the library before enabling parallel columns.** A stable C
 interface alone cannot guarantee that two workers can enter a new
 Fortran kernel safely. Check the
