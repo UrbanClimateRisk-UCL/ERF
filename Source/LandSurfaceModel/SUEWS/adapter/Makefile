@@ -8,6 +8,7 @@ CARGO_TARGET_DIR ?= $(CURDIR)/target
 export CARGO_TARGET_DIR
 export ERF_SUEWS_PIN := $(PIN)
 JOBS ?= 4
+WORKERS ?= 1
 PYTHON ?= python3
 
 .PHONY: all verify install example check
@@ -47,7 +48,10 @@ smoke: install example
 boundaries: smoke
 	$(CXX) -std=c++17 -pthread $(CLIENT_FLAGS) tests/boundaries.cpp $(CLIENT_LIBS) -o target/boundaries
 	cd target && $(RUN) ./boundaries
+ifneq ($(WORKERS),1)
+	cd target && $(RUN) ./boundaries "$(WORKERS)"
+endif
 
 check: boundaries
 	$(CXX) -std=c++17 $(CLIENT_FLAGS) tests/drive.cpp $(CLIENT_LIBS) -o target/drive
-	$(RUN) $(PYTHON) tests/compare.py "$(ROOT)" target
+	$(RUN) $(PYTHON) tests/compare.py "$(ROOT)" target "$(WORKERS)"

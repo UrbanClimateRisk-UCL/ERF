@@ -575,7 +575,7 @@ CMake can also generate makefiles for the Ninja build system for faster compilat
      - OFF
      - ON/OFF
    * - ``ERF_ENABLE_SUEWS``
-     - Links the external :ref:`SUEWS adapter <CouplingToSUEWS>` for double precision CPU builds
+     - Links the external :ref:`SUEWS adapter <CouplingToSUEWS>` for double precision CPU or CUDA builds
      - ON with a prefix, otherwise OFF
      - ON/OFF
    * - ``SUEWS_ROOT``
@@ -657,7 +657,8 @@ CMake can also generate makefiles for the Ninja build system for faster compilat
    * ``ERF_ENABLE_SUEWS`` - external SUEWS land surface model
 
      - Requires the adapter installation prefix in ``SUEWS_ROOT``.
-     - See :ref:`CouplingToSUEWS` for a Linux build with parallel NetCDF output.
+     - Build ERF in double precision on the :ref:`CPU <CouplingToSUEWS>` or
+       with :ref:`CUDA <SUEWSCUDA>`. In both builds the external SUEWS library runs on the CPU.
 
    **GPU Acceleration**
 

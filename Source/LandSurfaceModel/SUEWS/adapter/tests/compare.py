@@ -61,7 +61,7 @@ def offline(label, df):
     return values, json.loads(state), result["TotCh"].to_numpy()
 
 
-def native(label, frames, reverse=False, resume="-"):
+def native(label, frames, reverse=False, resume="-", batch=False, workers=1):
     order = range(len(frames))
     lines = []
     for t in range(len(frames[0])):
@@ -75,7 +75,7 @@ def native(label, frames, reverse=False, resume="-"):
     inputs.write_text("\n".join(lines) + "\n")
     with inputs.open() as src, outputs.open("w") as dst:
         subprocess.run(
-            ["./drive", YAML, str(len(frames)), label, resume],
+            ["./drive", YAML, str(len(frames)), label, resume] + (["--batch", str(workers)] if batch else []),
             cwd=OUT, stdin=src, stdout=dst, check=True,
         )
     data = np.loadtxt(outputs, ndmin=2)
@@ -92,6 +92,7 @@ def main():
     if not __debug__:
         raise RuntimeError("regression checks require Python assertions")
     root = Path(sys.argv[1]).resolve()
+    workers = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     if not all(Path(m.__file__).resolve().is_relative_to(root) for m in (sp, native_supy)):
         raise RuntimeError("activate the pinned SUEWS make dev environment")
     print(f"SuPy {sp.__version__}, {N} x 300 s per column, split after row {SPLIT}")
@@ -101,6 +102,18 @@ def main():
     reverse = native("reverse", frames, reverse=True)
     before = native("before", [df.iloc[:SPLIT] for df in frames])
     after = native("after", [df.iloc[SPLIT:] for df in frames], reverse=True, resume="before")
+    batch = native("batch", frames, batch=True)
+    batch_after = native("batch_after", [df.iloc[SPLIT:] for df in frames],
+                         reverse=True, resume="before", batch=True)
+    if workers > 1:
+        threaded = native("threaded", frames, batch=True, workers=workers)
+        resumed = native("threaded_after", [df.iloc[SPLIT:] for df in frames],
+                         reverse=True, resume="before", batch=True, workers=workers)
+        for i, actual in enumerate(paired):
+            np.testing.assert_array_equal(actual, threaded[i])
+            np.testing.assert_array_equal(actual[SPLIT:], resumed[i])
+            assert snapshot("paired", i) == snapshot("threaded", i) == snapshot("threaded_after", i)
+        print(f"PASS {workers} workers, including restart from the scalar run")
     for i, (expected, state, storage_change) in enumerate(reference):
         actual = paired[i]
         solo = native(f"solo{i}", [frames[i]])[0]
@@ -109,6 +122,9 @@ def main():
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
         for other in (solo, reverse[i], np.vstack([before[i], after[i]])):
             np.testing.assert_array_equal(actual, other)
+        np.testing.assert_array_equal(actual, batch[i])
+        np.testing.assert_array_equal(actual[SPLIT:], batch_after[i])
+        assert snapshot("paired", i) == snapshot("batch", i) == snapshot("batch_after", i)
         payload = snapshot("paired", i)
         assert payload == snapshot("reverse", i) == snapshot("after", i) == snapshot(f"solo{i}", 0)
         assert payload["checkpoint"] == state, f"full SuPy checkpoint differs for column {i}"

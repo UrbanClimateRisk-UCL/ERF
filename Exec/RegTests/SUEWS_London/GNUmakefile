@@ -3,6 +3,7 @@ ERF := $(abspath ../../..)
 PYTHON ?= python3
 EXE ?= $(ERF)/build-suews/Exec/erf_exec
 MPIEXEC ?= mpiexec
+ERF_ARGS ?=
 RANKS ?= 6
 WORK ?=
 WEATHER = $(WORK)/weather
@@ -81,7 +82,7 @@ setup: paths
 	  --plot-minutes "$(PLOT_MINUTES)" --checkpoint "$(CHECKPOINT)"
 
 run: setup
-	cd "$(RUN)" && $(MPIEXEC) -n $(RANKS) "$(abspath $(EXE))" inputs >run.log 2>&1
+	cd "$(RUN)" && $(MPIEXEC) -n $(RANKS) "$(abspath $(EXE))" inputs $(ERF_ARGS) >run.log 2>&1
 
 verify: paths
 	$(PYTHON) verify.py "$(WORK)" "$(RUN)" $(SELECT) --plot-minutes "$(PLOT_MINUTES)"

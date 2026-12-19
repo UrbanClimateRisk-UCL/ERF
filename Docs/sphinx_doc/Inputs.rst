@@ -1955,6 +1955,12 @@ List of Parameters
    `SUEWS regression guide <https://github.com/UrbanClimateRisk-UCL/ERF/tree/development/Exec/RegTests/SUEWS>`_
    lists the full restrictions and verification tests.
 
+   ``erf.suews.workers`` sets the number of CPU workers per MPI rank for
+   both CPU and CUDA runs. Use a positive integer (default ``1``). You can
+   change it on restart. Older scalar adapters accept only ``1``. Before
+   increasing it, check the :ref:`library and CPU allocation requirements
+   <SUEWSCUDAUpgrade>`.
+
 Coupling Type (Data Exchange)
 ==============================
 

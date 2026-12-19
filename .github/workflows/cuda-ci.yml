@@ -30,10 +30,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run-gpu == 'true'
     runs-on: ubuntu-22.04
-    name: CUDA v${{matrix.cuda_ver}} - Mesh ${{matrix.mesh_precision}} Particles ${{matrix.particles}} ${{matrix.particles_precision}}
+    name: CUDA v${{matrix.cuda_ver}} - Mesh ${{matrix.mesh_precision}} Particles ${{matrix.particles}} ${{matrix.particles_precision}}${{ matrix.suews == 'ON' && ' - SUEWS' || '' }}
     strategy:
       matrix:
         cuda_pkg: [12-2]
+        suews: [OFF]
         particles: [OFF, ON]
         particles_precision: [DOUBLE, SINGLE]
         mesh_precision: [DOUBLE, SINGLE]
@@ -46,6 +47,15 @@ jobs:
           - cuda_ver: "12.2"
             cuda_pkg: 12-2
             cuda_arch: "8.0"
+          # A separate link check keeps every existing CUDA build without
+          # SUEWS. A hosted runner does not provide a device for execution.
+          - cuda_ver: "12.2"
+            cuda_pkg: 12-2
+            cuda_arch: "8.0"
+            particles: OFF
+            particles_precision: DOUBLE
+            mesh_precision: DOUBLE
+            suews: ON
     steps:
       - name: Cancel previous runs
         uses: styfle/cancel-workflow-action@0.13.1
@@ -67,6 +77,15 @@ jobs:
           key: ccache-${{ github.workflow }}-${{ github.job }}-git-${{ github.sha }}
           restore-keys: |
                ccache-${{ github.workflow }}-${{ github.job }}-git-
+      - name: Build the pinned external SUEWS library
+        if: matrix.suews == 'ON'
+        run: |
+          adapter=Source/LandSurfaceModel/SUEWS/adapter
+          git clone --filter=blob:none --no-checkout https://github.com/UMEP-dev/SUEWS.git "$RUNNER_TEMP/SUEWS"
+          git -C "$RUNNER_TEMP/SUEWS" checkout --detach "$(cat "$adapter/SUEWS_REVISION")"
+          make -C "$adapter" boundaries SUEWS_ROOT="$RUNNER_TEMP/SUEWS" \
+              PREFIX="$RUNNER_TEMP/prefix" JOBS=4
+          echo "SUEWS_ROOT=$RUNNER_TEMP/prefix" >> "$GITHUB_ENV"
       - name: Show disk space
         run: df -h
       - name: Configure and build
@@ -89,23 +108,32 @@ jobs:
             -DERF_DIM:STRING=3 \
             -DERF_ENABLE_MPI:BOOL=ON \
             -DERF_ENABLE_CUDA:BOOL=ON \
+            -DERF_ENABLE_SUEWS:BOOL=${{matrix.suews}} \
+            -DSUEWS_ROOT:PATH="${SUEWS_ROOT:-}" \
             -DERF_ENABLE_PARTICLES:BOOL=${{matrix.particles}} \
             -DERF_PRECISION:STRING=${{matrix.mesh_precision}} \
             -DERF_PARTICLES_PRECISION:STRING=${{matrix.particles_precision}} \
             -DERF_TEST_NRANKS:STRING=2 \
             -DERF_ENABLE_UNIT_TESTS:BOOL=ON .
           echo "Building with $(nproc) processes"
-          cmake --build build-${{matrix.cuda_pkg}} --parallel $(nproc) \
-          2>&1 | tee -a ${{runner.workspace}}/build-${{matrix.cuda_pkg}}-output.txt;
+          set -o pipefail
+          cmake --build build-${{matrix.cuda_pkg}} --parallel "$(nproc)" \
+            2>&1 | tee "$RUNNER_TEMP/cuda-build.log"
 
           ccache -s
           du -hs ~/.cache/ccache
 
+      - name: Check the CUDA executable links the external library
+        if: matrix.suews == 'ON'
+        run: |
+          readelf -d build-${{matrix.cuda_pkg}}/Exec/erf_exec | grep -F 'Shared library: [liberf_suews.so]'
+
       - name: Report
         run: |
-          grep -Ei "warning:|error:" ${{runner.workspace}}/build-${{matrix.cuda_pkg}}-output.txt \
-            | grep -Ev "Submodules/(amrex|googletest)" | grep -Ev "lto-wrapper: warning:" | sort | uniq \
-            | awk 'BEGIN{i=0}{print $0}{i++}END{print "Warnings: "i}' > ${{runner.workspace}}/build-${{matrix.cuda_pkg}}-output-warnings.txt
-          cat ${{runner.workspace}}/build-${{matrix.cuda_pkg}}-output-warnings.txt
-          export return=$(tail -n 1 ${{runner.workspace}}/build-${{matrix.cuda_pkg}}-output-warnings.txt | awk '{print $2}')
-          exit ${return}
+          set -o pipefail
+          awk 'tolower($0) ~ /warning:|error:/ &&
+               !/Submodules\/(amrex|googletest)/ && !/lto-wrapper: warning:/' \
+            "$RUNNER_TEMP/cuda-build.log" | sort -u > "$RUNNER_TEMP/cuda-warnings.log"
+          cat "$RUNNER_TEMP/cuda-warnings.log"
+          echo "Warnings: $(wc -l < "$RUNNER_TEMP/cuda-warnings.log")"
+          test ! -s "$RUNNER_TEMP/cuda-warnings.log"

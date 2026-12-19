@@ -5,6 +5,9 @@
 #ifdef ERF_USE_NETCDF
 #include <ERF_NCInterface.H>
 #endif
+#include <AMReX_Gpu.H>
+#include <AMReX_GpuBuffer.H>
+#include <AMReX_Math.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <ERF_TerrainMetrics.H>
 #include <AMReX_Print.H>
@@ -130,6 +133,208 @@ const std::array<std::string, SuewsSurface::Count> SuewsSurface::names = {
     "suews_ustar", "suews_heat_added", "suews_water_added"
 };
 
+// Rebuild this rank-local layout on Init, including after repartitioning.
+// No address, box number or buffer index is part of the restart format.
+// Buffer aliases its host allocation in CPU builds. On accelerators it
+// supplies device storage and a pinned mirror, reused across exchanges.
+struct SuewsSurface::Batch {
+    struct Input {
+        Real wind, rh, tair, hpa, rain, sw, lw, bottom_centre;
+        enum class Status : int { valid, lower, upper } status;
+    };
+    struct Reply {
+        ErfSuewsFlux flux;
+        Real skin;
+        int id;
+    };
+    struct Site {
+        int i, j, id;
+    };
+    using Trace = GpuArray<Real,trace_size>;
+    using FieldViews = GpuArray<Array4<Real>,Count>;
+
+    Vector<Long> offsets;
+    Vector<Site> sites;
+    Vector<void*> handles;
+    Vector<ErfSuewsForcing> forcing;
+    Vector<ErfSuewsFlux> flux;
+    Gpu::Buffer<Input> input;
+    Gpu::Buffer<Reply> reply;
+    Gpu::Buffer<Trace> trace;
+
+    // A failed step is fatal. Initialise this record once per rank and
+    // leave it untouched on successful steps. Report the first error after
+    // completing both face passes, including in release builds.
+    struct FluxError {
+        enum { None, Invalid, Exhausted, Stress };
+        int kind, i, j;
+
+        void check () const
+        {
+            if (kind == None) { return; }
+            const char* reason = kind == Invalid ? "invalid state before surface forcing"
+                               : kind == Exhausted ? "surface forcing exhausted bottom cell heat or vapour"
+                               : "unstable surface stress, reduce fixed_dt";
+            Abort(std::string("SUEWS: ") + reason + " at " + column_id(i,j));
+        }
+
+        AMREX_GPU_DEVICE
+        void record (int code, int x, int y) noexcept
+        {
+#ifdef AMREX_USE_GPU
+            if (Gpu::Atomic::CAS(&kind, int(None), code) == None) {
+                i = x;
+                j = y;
+            }
+#else
+            FluxError{code, x, y}.check();
+#endif
+        }
+    };
+    Gpu::Buffer<FluxError> flux_error{FluxError{}};
+
+    // The adapter owns the host workers and their Fortran stack sizes.
+    // New headers allow one dispatch per rank. Existing ABI 1 installations
+    // still use the scalar call, with the same order and per-column state.
+    void advance ()
+    {
+        BL_PROFILE("SuewsSurface::library");
+        char error[1024]{};
+#ifdef ERF_SUEWS_HAS_BATCH
+        std::size_t failed = sites.size();
+        const int rc = erf_suews_step_batch(sites.size(), handles.data(), forcing.data(),
+                                            flux.data(), &failed, error, sizeof error);
+        if (rc != 0) {
+            if (failed >= sites.size()) {
+                Abort(std::string("SUEWS batch failed: ") + error);
+            }
+            check_call(rc, "step", sites[failed].i, sites[failed].j, error);
+        }
+#else
+        for (std::size_t p = 0; p < sites.size(); ++p) {
+            const int rc = erf_suews_step(handles[p], &forcing[p], &flux[p], error, sizeof error);
+            check_call(rc, "step", sites[p].i, sites[p].j, error);
+        }
+#endif
+    }
+
+    // Handles stay on the host. These functors carry only scalars and
+    // views accessible by the backend that owns the atmospheric fields.
+    struct Gather {
+        Box box;
+        Input* samples;
+        Array4<const Real> s, x, y, metric, rain;
+        Array4<Real> rain_base;
+        Array4<const Real> sw, lw;
+        Real dz, scale, rain_depth;
+        int divisor;
+        bool metgrid;
+
+        AMREX_GPU_HOST_DEVICE
+        void operator() (int i, int j, int k) const noexcept
+        {
+            auto& a = samples[box.index(IntVect(i,j,k))];
+            const Real rho = s(i,j,k,Rho_comp), rt = s(i,j,k,RhoTheta_comp);
+            if (!(rho > 0 && rt > 0 && s(i,j,k,RhoQ1_comp) >= 0)) {
+                a.status = Input::Status::lower;
+                return;
+            }
+            Real qv = s(i,j,k,RhoQ1_comp)/rho;
+            Real temperature = getTgivenRandRTh(rho, rt, qv);
+            Real hpa = getPgivenRTh(rt, qv) / 100;
+            Real u_sum = x(i,j,k) + x(i+1,j,k);
+            Real v_sum = y(i,j,k) + y(i,j+1,k);
+            if (metgrid) {
+                const Real rho1 = s(i,j,k+1,Rho_comp), rt1 = s(i,j,k+1,RhoTheta_comp);
+                const Real rv1 = s(i,j,k+1,RhoQ1_comp);
+                if (!(rho1 > 0 && rt1 > 0 && rv1 >= 0 && amrex::Math::isfinite(rho1 + rt1 + rv1))) {
+                    a.status = Input::Status::upper;
+                    return;
+                }
+                const Real qv1 = rv1/rho1;
+                const Real weight = metric(i,j,k,UpperWeight);
+                const auto blend = [weight](Real lower, Real upper) {
+                    return (1 - weight) * lower + weight * upper;
+                };
+                // Interpolate primitive variables at fixed AGL before
+                // deriving relative humidity and wind speed.
+                temperature = blend(temperature, getTgivenRandRTh(rho1, rt1, qv1));
+                hpa = blend(hpa, getPgivenRTh(rt1, qv1) / 100);
+                qv = blend(qv, qv1);
+                u_sum = blend(u_sum, x(i,j,k+1) + x(i+1,j,k+1));
+                v_sum = blend(v_sum, y(i,j,k+1) + y(i,j+1,k+1));
+            }
+
+            a.status = Input::Status::valid;
+            a.wind = 0.5 * std::hypot(u_sum, v_sum);
+            a.rh = 100 * hpa * qv / ((1/RvoRd + qv) * erf_esatw(temperature));
+            a.tair = temperature - 273.15;
+            a.hpa = hpa;
+            a.sw = sw(i,j,k)/divisor;
+            a.lw = lw(i,j,k)/divisor;
+            a.bottom_centre = (metgrid ? metric(i,j,k,BottomDepth) : dz) / 2;
+            Real& base = rain_base(i,j,k);
+            if (rain) {
+                const Real cumulative = rain(i,j,k) * scale;
+                a.rain = cumulative - base;
+                base = cumulative;
+            } else {
+                a.rain = rain_depth;
+                base += rain_depth;
+            }
+        }
+    };
+
+    struct Publish {
+        Box box;
+        const Input* samples;
+        const Reply* replies;
+        Trace* traces;
+        Array4<const Real> s;
+        Array4<Real> result;
+        FieldViews a;
+        Real time, height;
+        bool feedback, radiation;
+
+        AMREX_GPU_HOST_DEVICE
+        void operator() (int i, int j, int k) const noexcept
+        {
+            const Long p = box.index(IntVect(i,j,k));
+            const auto& in = samples[p];
+            const auto& out = replies[p].flux;
+            const Real skin = replies[p].skin;
+            const Real heat = a[HeatAdded](i,j,k);
+            // Heat, water and the conserved state stay on the grid. Transfer
+            // the trace only if the caller explicitly requested text output.
+            const Real row[] = {
+                amrex::max(in.wind, double(minimum_wind)), in.rh, in.tair, in.hpa,
+                in.rain, in.sw, in.lw,
+                out.qh, out.qe, out.evap_mm, out.ustar, out.tsurf_c, out.albedo,
+                heat, a[WaterAdded](i,j,k), s(i,j,k,RhoTheta_comp), s(i,j,k,RhoQ1_comp),
+                a[RainBase](i,j,k), out.qn, out.qf, out.qs, out.runoff_mm, out.sw_up, out.lw_up,
+                time, Real(replies[p].id), height, Real(feedback), heat/interval,
+                out.z0m, out.zdm, skin
+            };
+            static_assert(std::size(row) == n_exchange);
+            for (int c = 0; c < n_exchange; ++c) { result(i,j,k,c) = row[c]; }
+            if (traces != nullptr) {
+                for (int c = 0; c < trace_size; ++c) { traces[p][c] = row[c]; }
+            }
+            a[QH](i,j,k) = out.qh;
+            a[Evap](i,j,k) = out.evap_mm;
+            a[Ustar](i,j,k) = out.ustar;
+            if (feedback || !radiation) {
+                a[Tskin](i,j,k) = skin;
+                a[Albedo](i,j,k) = out.albedo;
+            }
+            a[SumSW](i,j,k) = a[SumLW](i,j,k) = 0;
+            a[HeatAdded](i,j,k) = a[WaterAdded](i,j,k) = 0;
+        }
+    };
+};
+
+SuewsSurface::~SuewsSurface () = default;
+
 SuewsSurface::SuewsSurface ()
 {
     completed.names.assign(std::begin(exchange_names), std::end(exchange_names));
@@ -155,8 +360,8 @@ int SuewsSurface::Lsm_DataIndex (std::string name)
 
 void SuewsSurface::Define (SolverChoice& sc)
 {
-#if defined(AMREX_USE_GPU) || defined(AMREX_USE_FLOAT)
-    Abort("SUEWS requires a double precision CPU build");
+#if defined(AMREX_USE_FLOAT) || (defined(AMREX_USE_GPU) && !defined(AMREX_USE_CUDA))
+    Abort("SUEWS requires double precision on CPU or CUDA");
 #endif
     ParmParse wall("zlo"), erf("erf"), pp("erf.suews");
     const bool land_columns = sc.buildings_type == BuildingsType::None && !sc.do_forest_drag &&
@@ -280,6 +485,17 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
     dz = geom.CellSize(2);
     ParmParse pp("erf.suews");
     pp.get("height", height);
+    int workers = 1;
+    pp.query("workers", workers);
+    require(workers > 0, "erf.suews.workers must be positive");
+#ifdef ERF_SUEWS_HAS_WORKERS
+    char worker_error[512]{};
+    if (erf_suews_set_workers(workers, worker_error, sizeof worker_error) != 0) {
+        Abort(std::string("SUEWS workers: ") + worker_error);
+    }
+#else
+    require(workers == 1, "this SUEWS adapter supports only one worker per MPI rank");
+#endif
     if (metgrid) {
         require(height > 0 && std::isfinite(height), "invalid measurement height above ground");
     } else {
@@ -316,28 +532,15 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
         fields[Albedo].setVal(a);
     }
 
-    auto create_column = [&](int i, int j, int id, const std::string& path) {
-        char error[1024]{};
-        Context ctx(erf_suews_create(path.c_str(), id, interval, error, sizeof error),
-                    erf_suews_destroy);
-        if (!ctx) {
-            Abort("SUEWS create failed at " + column_id(i,j) + " for grid " +
-                  std::to_string(id) + " in " + path + ": " + error);
-        }
-        ErfSuewsMetadata meta{};
-        check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
-                   "metadata", i, j, error);
-        require(std::abs(meta.height_m - height) < 1.e-8,
-                "height differs from selected YAML site " + std::to_string(id));
-        require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
-                "UTC offset differs from selected YAML site " + std::to_string(id));
-        columns.emplace(Column{i,j}, ColumnState{id, std::move(ctx)});
+    struct SiteRequest {
+        int i, j, id;
+        std::string path;
     };
-
+    std::vector<SiteRequest> requests;
     if (grid_file.empty()) {
         for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
             LoopOnCpu(mfi.validbox(), [&](int i, int j, int) {
-                create_column(i, j, grid_id, yaml);
+                requests.push_back({i, j, grid_id, yaml});
             });
         }
     } else {
@@ -364,15 +567,95 @@ void SuewsSurface::Init (const int& lev, const MultiFab& cons, const Geometry& g
             auto path = yaml;
             if (pos != std::string::npos) { path.replace(pos, token.size(), std::to_string(id)); }
             for (const auto& [i,j] : cells) {
-                create_column(i, j, id, path);
-                // Keep SUEWS_EXCHANGE rows unchanged. Site selection is static.
-                if (diagnostics) { AllPrint() << "SUEWS_SITE " << i << ' ' << j << ' ' << id << '\n'; }
+                requests.push_back({i, j, id, path});
             }
         }
     }
+
+    // Validation and diagnostics follow the original order, even when the
+    // host library reads different sites concurrently.
+    std::vector<Context> contexts;
+    contexts.reserve(requests.size());
+    {
+        BL_PROFILE("SuewsSurface::create_columns");
+        auto failed = [&](std::size_t n, const char* why) {
+            if (n >= requests.size()) {
+                Abort(std::string("SUEWS create failed: ") + why);
+            }
+            const auto& [i, j, id, path] = requests[n];
+            Abort("SUEWS create failed at " + column_id(i,j) + " for grid " +
+                  std::to_string(id) + " in " + path + ": " + why);
+        };
+        char error[1024]{};
+#ifdef ERF_SUEWS_HAS_BATCH_CREATE
+        std::vector<const char*> paths;
+        std::vector<int> grids;
+        paths.reserve(requests.size());
+        grids.reserve(requests.size());
+        for (const auto& r : requests) {
+            paths.push_back(r.path.c_str());
+            grids.push_back(r.id);
+        }
+        std::vector<void*> raw(requests.size());
+        std::size_t index = 0;
+        if (erf_suews_create_batch(raw.size(), paths.data(), grids.data(), interval,
+                                   raw.data(), &index, error, sizeof error) != 0) {
+            failed(index, error);
+        }
+        for (auto p : raw) { contexts.emplace_back(p, erf_suews_destroy); }
+#else
+        for (const auto& r : requests) {
+            auto p = erf_suews_create(r.path.c_str(), r.id, interval, error, sizeof error);
+            if (!p) { failed(contexts.size(), error); }
+            contexts.emplace_back(p, erf_suews_destroy);
+        }
+#endif
+    }
+    for (std::size_t n = 0; n < requests.size(); ++n) {
+        const auto& r = requests[n];
+        const int i = r.i, j = r.j, id = r.id;
+        auto& ctx = contexts[n];
+        char error[1024]{};
+        ErfSuewsMetadata meta{};
+        check_call(erf_suews_metadata(ctx.get(), &meta, error, sizeof error),
+                   "metadata", i, j, error);
+        require(std::abs(meta.height_m - height) < 1.e-8,
+                "height differs from selected YAML site " + std::to_string(id));
+        require(std::abs(meta.utc_offset_hours * 60 - offset) < 1.e-8,
+                "UTC offset differs from selected YAML site " + std::to_string(id));
+        columns.emplace(Column{i,j}, ColumnState{id, std::move(ctx)});
+        if (diagnostics && !grid_file.empty()) {
+            AllPrint() << "SUEWS_SITE " << i << ' ' << j << ' ' << id << '\n';
+        }
+    }
+    Gpu::LaunchSafeGuard launch(true);
+    batch = std::make_unique<Batch>();
+    batch->offsets.resize(fields[QH].local_size());
+    batch->sites.reserve(columns.size());
+    batch->handles.reserve(columns.size());
+    batch->forcing.resize(columns.size());
+    batch->flux.resize(columns.size());
+    for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
+        const Box& b = mfi.validbox();
+        batch->offsets[mfi.LocalIndex()] = Long(batch->sites.size());
+        // Box::index is x-fastest. Retain cell identity independently of
+        // the order of creation by grid ID and of the number of local boxes.
+        for (int j = b.smallEnd(1); j <= b.bigEnd(1); ++j) {
+            for (int i = b.smallEnd(0); i <= b.bigEnd(0); ++i) {
+                auto const& column = columns.at({i,j});
+                batch->sites.push_back({i,j,column.grid_id});
+                batch->handles.push_back(column.context.get());
+            }
+        }
+    }
+    require(batch->sites.size() == columns.size(), "incomplete surface batch");
+    batch->input.resize(columns.size());
+    batch->reply.resize(columns.size());
+    if (diagnostics) { batch->trace.resize(columns.size()); }
     Print() << "SUEWS grid " << (grid_file.empty() ? std::to_string(grid_id) : grid_file)
             << ", z = " << height
-            << " m, steps per interval = " << stride << ", feedback = " << feedback << "\n";
+            << " m, steps per interval = " << stride << ", feedback = " << feedback
+            << ", workers per rank = " << workers << "\n";
 }
 
 void SuewsSurface::Lsm_Validate_LandMask (const iMultiFab* mask) const
@@ -383,45 +666,112 @@ void SuewsSurface::Lsm_Validate_LandMask (const iMultiFab* mask) const
     }
 }
 
+namespace {
+// Only initialisation needs a diagnostic with variable data. Claim one record
+// on failure and leave the full-precision formatting to the host.
+struct TerrainError {
+    enum { None, Node, Layers };
+    int kind, i, j;
+    Real z0, z1;
+
+    void check (double height) const
+    {
+        if (kind == Node) {
+            Abort("SUEWS: non-increasing near-surface heights at node " + column_id(i,j));
+        }
+        if (kind == Layers) {
+            std::ostringstream msg;
+            msg << std::setprecision(17) << "invalid layers or unbracketed measurement height at "
+                << column_id(i,j) << ": centres " << z0 << ", " << z1
+                << " m AGL, requested " << height << " m AGL";
+            Abort("SUEWS: " + msg.str());
+        }
+    }
+
+    AMREX_GPU_DEVICE
+    void record (int code, int x, int y, Real lower = 0, Real upper = 0,
+                 [[maybe_unused]] double height = 0) noexcept
+    {
+#ifdef AMREX_USE_GPU
+        if (Gpu::Atomic::CAS(&kind, int(None), code) == None) {
+            i = x;
+            j = y;
+            z0 = lower;
+            z1 = upper;
+        }
+#else
+        // Preserve immediate CPU failure without sharing a flag across SIMD lanes.
+        TerrainError{code, x, y, lower, upper}.check(height);
+#endif
+    }
+};
+
+// Named functors keep CUDA extended lambdas out of private member functions.
+// All kernel arguments are views or values, never the host SuewsSurface.
+struct CheckTerrainNodes {
+    Array4<const Real> z;
+    TerrainError* error;
+
+    AMREX_GPU_DEVICE
+    void operator() (int i, int j, int k) const noexcept
+    {
+        // A positive mean depth alone can hide a crossed pair of grid surfaces.
+        if (!(z(i,j,k) < z(i,j,k+1) && z(i,j,k+1) < z(i,j,k+2))) {
+            error->record(TerrainError::Node, i, j);
+        }
+    }
+};
+
+struct CacheTerrain {
+    Array4<const Real> z;
+    Array4<Real> metric;
+    double height;
+    TerrainError* error;
+
+    AMREX_GPU_DEVICE
+    void operator() (int i, int j, int k) const noexcept
+    {
+        // ERF's four-node face means give volume per unit plan area
+        // (detJ * nominal dz) directly in metres, even on a slope.
+        const Real ground = Compute_Z_AtWFace(i,j,k,z);
+        const Real top = Compute_Z_AtWFace(i,j,k+1,z);
+        const Real depth = top - ground;
+        const Real above = Compute_Z_AtWFace(i,j,k+2,z) - top;
+        const Real z0 = depth/2;
+        const Real z1 = depth + above/2;
+        if (!(depth > 0 && above > 0 && Math::isfinite(z1) &&
+              z0 <= height && height <= z1)) {
+            error->record(TerrainError::Layers, i, j, z0, z1, height);
+            return;
+        }
+        metric(i,j,k,BottomDepth) = depth;
+        metric(i,j,k,UpperWeight) = (height - z0) / (z1 - z0);
+    }
+};
+}
+
 void SuewsSurface::init_terrain (const MultiFab& cons, const MultiFab& z_phys_nd)
 {
     require(z_phys_nd.isDefined() && z_phys_nd.nComp() == 1 &&
             z_phys_nd.boxArray() == convert(cons.boxArray(), IntVect(1,1,1)) &&
-            z_phys_nd.DistributionMap() == cons.DistributionMap(),
+            z_phys_nd.DistributionMap() == cons.DistributionMap() &&
+            cons.DistributionMap() == drag.DistributionMap(),
             "expected nodal heights on the atmospheric grid");
+    Gpu::LaunchSafeGuard launch(true);
     terrain.define(drag.boxArray(), drag.DistributionMap(), NumTerrainFields, IntVect(1,1,0));
-    for (MFIter mfi(terrain); mfi.isValid(); ++mfi) {
+    Gpu::DeviceScalar<TerrainError> error(TerrainError{});
+    // Order each nodal check before its cell checks on the stream used by dataValue().
+    for (MFIter mfi(terrain, MFItInfo().UseDefaultStream().DisableDeviceSync()); mfi.isValid(); ++mfi) {
         const auto z = z_phys_nd.const_array(mfi);
-        const auto metric = terrain.array(mfi);
-        // A positive mean depth alone can hide a crossed pair of grid surfaces.
         Box nodes = surroundingNodes(mfi.validbox());
+        nodes.setBig(2,2);
+        require(z_phys_nd.box(mfi.index()).contains(nodes),
+                "expected nodal heights on the atmospheric grid");
         nodes.setBig(2,0);
-        LoopOnCpu(nodes, [&](int i, int j, int k) {
-            if (!(z(i,j,k) < z(i,j,k+1) && z(i,j,k+1) < z(i,j,k+2))) {
-                Abort("SUEWS: non-increasing near-surface heights at node " + column_id(i,j));
-            }
-        });
-        LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-            // ERF's four-node face means give volume per unit plan area
-            // (detJ * nominal dz) directly in metres, even on a slope.
-            const Real ground = Compute_Z_AtWFace(i,j,k,z);
-            const Real top = Compute_Z_AtWFace(i,j,k+1,z);
-            const Real depth = top - ground;
-            const Real above = Compute_Z_AtWFace(i,j,k+2,z) - top;
-            const Real z0 = depth/2;
-            const Real z1 = depth + above/2;
-            if (!(depth > 0 && above > 0 && std::isfinite(z1) &&
-                  z0 <= height && height <= z1)) {
-                std::ostringstream msg;
-                msg << std::setprecision(17) << "invalid layers or unbracketed measurement height at "
-                    << column_id(i,j) << ": centres " << z0 << ", " << z1
-                    << " m AGL, requested " << height << " m AGL";
-                Abort("SUEWS: " + msg.str());
-            }
-            metric(i,j,k,BottomDepth) = depth;
-            metric(i,j,k,UpperWeight) = (height - z0) / (z1 - z0);
-        });
+        ParallelFor(nodes, CheckTerrainNodes{z, error.dataPtr()});
+        ParallelFor(mfi.validbox(), CacheTerrain{z, terrain.array(mfi), height, error.dataPtr()});
     }
+    error.dataValue().check(height);
     terrain.FillBoundary(surface.periodicity());
 }
 
@@ -455,45 +805,116 @@ void SuewsSurface::Advance_With_State (const int&, MultiFab& cons, MultiFab& u, 
     if (steps % stride == 0) { exchange(cons, u, v, rain.rain); }
 }
 
+namespace {
+using FluxError = SuewsSurface::Batch::FluxError;
+
+struct ApplyCellFluxes {
+    Array4<Real> s;
+    Array4<const Real> x, y;
+    Array4<Real> d;
+    Array4<const Real> metric, qh, evap, us;
+    Array4<Real> applied_rt, applied_rv, heat, water;
+    bool metgrid;
+    double dz, dt, cp;
+    FluxError* error;
+
+    AMREX_GPU_DEVICE
+    void operator() (int i, int j, int k) const noexcept
+    {
+        const Real depth = metgrid ? metric(i,j,k,BottomDepth) : dz;
+        const Real rho = s(i,j,k,Rho_comp);
+        Real& rt = s(i,j,k,RhoTheta_comp);
+        Real& rv = s(i,j,k,RhoQ1_comp);
+        if (!(rho > 0 && rt > 0 && rv >= 0)) {
+            // Keep the subsequent halo and face reads defined until abort.
+            d(i,j,k,0) = 1;
+            d(i,j,k,1) = 0;
+            error->record(FluxError::Invalid, i, j);
+            return;
+        }
+        const Real exner = getExnergivenRTh(rt, R_d/cp, rv/rho);
+        const Real old_rt = rt, old_rv = rv;
+        rt += dt * qh(i,j,k) / (depth * cp * exner);
+        rv += dt * evap(i,j,k) / (depth * interval);
+        if (!(rt > 0 && rv >= 0 && Math::isfinite(rt + rv))) {
+            d(i,j,k,0) = 1;
+            d(i,j,k,1) = 0;
+            error->record(FluxError::Exhausted, i, j);
+            return;
+        }
+        // Measure the actual conserved-state increments, including rounding.
+        heat(i,j,k) += (rt - old_rt) * depth * cp * exner;
+        water(i,j,k) += (rv - old_rv) * depth;
+        // ERF reports conservative fluxes from the step just taken,
+        // before the next exchange can replace the held QH and Evap.
+        applied_rt(i,j,k) = (rt - old_rt) * depth / dt;
+        applied_rv(i,j,k) = (rv - old_rv) * depth / dt;
+
+        const Real speed = 0.5 * std::hypot(x(i,j,k) + x(i+1,j,k), y(i,j,k) + y(i,j+1,k));
+        d(i,j,k,0) = rho;
+        d(i,j,k,1) = rho * us(i,j,k)*us(i,j,k) / std::max(speed, Real(minimum_wind));
+    }
+};
+
+struct ApplyFaceStress {
+    Array4<const Real> d, metric;
+    Array4<Real> face;
+    int dir;
+    bool metgrid;
+    double dz, dt;
+    FluxError* error;
+
+    AMREX_GPU_DEVICE
+    void operator() (int i, int j, int k) const noexcept
+    {
+        const int l = i - (dir == 0), m = j - (dir == 1);
+        // DiffusionSrcForMom averages adjacent detJ values. ERF's
+        // VelocityToMomentum averages the two densities separately.
+        const Real depth = metgrid
+            ? 0.5 * (metric(i,j,k,BottomDepth) + metric(l,m,k,BottomDepth)) : dz;
+        const Real frac = (dt/depth) * (d(i,j,k,1) + d(l,m,k,1)) /
+                                        (d(i,j,k,0) + d(l,m,k,0));
+        if (!(frac >= 0 && frac <= 1)) {
+            error->record(FluxError::Stress, i, j);
+            return;
+        }
+        face(i,j,k) *= 1 - frac;
+    }
+};
+}
+
 void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
 {
+    BL_PROFILE("SuewsSurface::apply_fluxes");
+    // Keep valid cells, local halo copies and both face passes in stream order.
+    // FillBoundary still handles any synchronisation required for MPI.
+#ifdef AMREX_USE_GPU
+    Gpu::LaunchSafeGuard launch(true);
+    Gpu::SingleStreamRegion single_stream;
+    Gpu::NoSyncRegion no_sync;
+#endif
+    if (!(cons.nComp() > RhoQ1_comp && u.nComp() > 0 && v.nComp() > 0 &&
+          cons.DistributionMap() == drag.DistributionMap() &&
+          u.DistributionMap() == drag.DistributionMap() &&
+          v.DistributionMap() == drag.DistributionMap())) {
+        Abort("SUEWS: incompatible atmospheric fields for surface forcing");
+    }
     for (MFIter mfi(drag); mfi.isValid(); ++mfi) {
-        const auto s = cons.array(mfi);
-        const auto x = u.const_array(mfi);
-        const auto y = v.const_array(mfi);
-        const auto d = drag.array(mfi);
+        const Box cells = mfi.validbox();
+        const int idx = mfi.index();
+        const Box atmos = cons.box(idx);
+        if (!(atmos.sameType(cells) && atmos.contains(cells) &&
+              u.box(idx) == surroundingNodes(atmos, 0) &&
+              v.box(idx) == surroundingNodes(atmos, 1))) {
+            Abort("SUEWS: expected bottom cells and staggered velocity faces on the atmospheric grid");
+        }
         const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
-        const auto qh = fields[QH].const_array(mfi);
-        const auto evap = fields[Evap].const_array(mfi);
-        const auto us = fields[Ustar].const_array(mfi);
-        const auto applied_rt = applied_theta.array(mfi);
-        const auto applied_rv = applied_vapour.array(mfi);
-        const auto heat = fields[HeatAdded].array(mfi);
-        const auto water = fields[WaterAdded].array(mfi);
-        LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-            const Real depth = metgrid ? metric(i,j,k,BottomDepth) : dz;
-            const Real rho = s(i,j,k,Rho_comp);
-            Real& rt = s(i,j,k,RhoTheta_comp);
-            Real& rv = s(i,j,k,RhoQ1_comp);
-            require(rho > 0 && rt > 0 && rv >= 0, "invalid state before surface forcing");
-            const Real exner = getExnergivenRTh(rt, R_d/cp, rv/rho);
-            const Real old_rt = rt, old_rv = rv;
-            rt += dt * qh(i,j,k) / (depth * cp * exner);
-            rv += dt * evap(i,j,k) / (depth * interval);
-            require(rt > 0 && rv >= 0 && std::isfinite(rt + rv),
-                    "surface forcing exhausted bottom cell heat or vapour");
-            // Measure the actual conserved-state increments, including rounding.
-            heat(i,j,k) += (rt - old_rt) * depth * cp * exner;
-            water(i,j,k) += (rv - old_rv) * depth;
-            // ERF reports conservative fluxes from the step just taken,
-            // before the next exchange can replace the held QH and Evap.
-            applied_rt(i,j,k) = (rt - old_rt) * depth / dt;
-            applied_rv(i,j,k) = (rv - old_rv) * depth / dt;
-
-            const Real speed = 0.5 * std::hypot(x(i,j,k) + x(i+1,j,k), y(i,j,k) + y(i,j+1,k));
-            d(i,j,k,0) = rho;
-            d(i,j,k,1) = rho * us(i,j,k)*us(i,j,k) / std::max(speed, minimum_wind);
-        });
+        ParallelFor(cells, ApplyCellFluxes{
+            cons.array(mfi), u.const_array(mfi), v.const_array(mfi), drag.array(mfi),
+            metric, fields[QH].const_array(mfi), fields[Evap].const_array(mfi),
+            fields[Ustar].const_array(mfi), applied_theta.array(mfi), applied_vapour.array(mfi),
+            fields[HeatAdded].array(mfi), fields[WaterAdded].array(mfi), metgrid, dz, dt, cp,
+            batch->flux_error.data()});
     }
 
     // Interpolate stress coefficient and dry density to each staggered face.
@@ -506,29 +927,23 @@ void SuewsSurface::apply_fluxes (MultiFab& cons, MultiFab& u, MultiFab& v)
         // internal neighbours have filled drag and depth halos.
         if (metgrid) { face_domain.grow(dir,-1); }
         for (MFIter mfi(drag); mfi.isValid(); ++mfi) {
-            const auto d = drag.const_array(mfi);
             const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
-            const auto face = vel.array(mfi);
             const Box faces = surroundingNodes(mfi.validbox(), dir) & face_domain;
-            LoopOnCpu(faces, [&](int i, int j, int k) {
-                const int l = i - (dir == 0), m = j - (dir == 1);
-                // DiffusionSrcForMom averages adjacent detJ values. ERF's
-                // VelocityToMomentum averages the two densities separately.
-                const Real depth = metgrid
-                    ? 0.5 * (metric(i,j,k,BottomDepth) + metric(l,m,k,BottomDepth)) : dz;
-                const Real frac = (dt/depth) * (d(i,j,k,1) + d(l,m,k,1)) /
-                                                (d(i,j,k,0) + d(l,m,k,0));
-                require(frac >= 0 && frac <= 1, "unstable surface stress, reduce fixed_dt");
-                face(i,j,k) *= 1 - frac;
-            });
+            ParallelFor(faces, ApplyFaceStress{
+                drag.const_array(mfi), metric, vel.array(mfi), dir, metgrid, dz, dt,
+                batch->flux_error.data()});
         }
     }
+    // Buffer::copyToHost synchronises this stream. The caller may use a
+    // different stream immediately, even on steps without a land exchange.
+    batch->flux_error.copyToHost()->check();
 }
 
 void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const MultiFab& v,
                              const SurfacePrecipAccumulationSource& source)
 {
     BL_PROFILE("SuewsSurface::exchange");
+    Gpu::LaunchSafeGuard launch(true);
     const int n = steps / stride;
     long calm = 0;
     require(prescribed_rain.empty() || n <= prescribed_rain.size(), "prescribed rainfall exhausted");
@@ -541,122 +956,112 @@ void SuewsSurface::exchange (const MultiFab& cons, const MultiFab& u, const Mult
         fields[SW].setVal(prescribed_sw[n-1]);
         fields[LW].setVal(prescribed_lw[n-1]);
     }
-    for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
-        const auto s = cons.const_array(mfi);
-        const auto x = u.const_array(mfi);
-        const auto y = v.const_array(mfi);
-        const auto metric = metgrid ? terrain.const_array(mfi) : Array4<const Real>{};
-        const auto rain = source.accum ? source.accum->const_array(mfi) : Array4<const Real>{};
-        const auto result = completed.values.array(mfi);
-        std::array<Array4<Real>, Count> a;
-        for (int f = 0; f < Count; ++f) { a[f] = fields[f].array(mfi); }
-        LoopOnCpu(mfi.validbox(), [&](int i, int j, int k) {
-            const Real rho = s(i,j,k,Rho_comp), rt = s(i,j,k,RhoTheta_comp);
-            require(rho > 0 && rt > 0 && s(i,j,k,RhoQ1_comp) >= 0, "invalid atmospheric state");
-            Real qv = s(i,j,k,RhoQ1_comp)/rho;
-            Real temperature = getTgivenRandRTh(rho, rt, qv);
-            Real hpa = getPgivenRTh(rt, qv) / 100;
-            Real u_sum = x(i,j,k) + x(i+1,j,k);
-            Real v_sum = y(i,j,k) + y(i,j+1,k);
-            if (metgrid) {
-                const Real rho1 = s(i,j,k+1,Rho_comp), rt1 = s(i,j,k+1,RhoTheta_comp);
-                const Real rv1 = s(i,j,k+1,RhoQ1_comp);
-                require(rho1 > 0 && rt1 > 0 && rv1 >= 0 && std::isfinite(rho1 + rt1 + rv1),
-                        "invalid second-layer state at " + column_id(i,j));
-                const Real qv1 = rv1/rho1;
-                const Real weight = metric(i,j,k,UpperWeight);
-                const auto blend = [weight](Real lower, Real upper) {
-                    return (1 - weight) * lower + weight * upper;
-                };
-                // Interpolate primitive fields at fixed AGL before deriving RH
-                // and speed. The common 1/2 for both face sums is applied below.
-                temperature = blend(temperature, getTgivenRandRTh(rho1, rt1, qv1));
-                hpa = blend(hpa, getPgivenRTh(rt1, qv1) / 100);
-                qv = blend(qv, qv1);
-                u_sum = blend(u_sum, x(i,j,k+1) + x(i+1,j,k+1));
-                v_sum = blend(v_sum, y(i,j,k+1) + y(i,j+1,k+1));
+    // One compact gather across all local boxes. No SUEWS handle or
+    // unneeded vertical level crosses the host/device boundary.
+    auto& b = *batch;
+    if (b.sites.empty()) { return; }
+    {
+        BL_PROFILE("SuewsSurface::gather");
+        for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
+            const auto& box = mfi.validbox();
+            const auto offset_local = b.offsets[mfi.LocalIndex()];
+            ParallelFor(box, Batch::Gather{
+                box, b.input.data()+offset_local,
+                cons.const_array(mfi), u.const_array(mfi), v.const_array(mfi),
+                metgrid ? terrain.const_array(mfi) : Array4<const Real>{},
+                source.accum ? source.accum->const_array(mfi) : Array4<const Real>{},
+                fields[RainBase].array(mfi),
+                fields[radiation ? SumSW : SW].const_array(mfi),
+                fields[radiation ? SumLW : LW].const_array(mfi),
+                dz, source.native_to_kg_m2, prescribed_rain.empty() ? 0.0 : prescribed_rain[n-1],
+                radiation ? stride : 1, metgrid});
+        }
+    }
+    {
+        BL_PROFILE("SuewsSurface::forcingToHost");
+        b.input.copyToHost();
+    }
+    {
+        BL_PROFILE("SuewsSurface::prepare");
+        for (std::size_t p = 0; p < b.sites.size(); ++p) {
+            const auto& [i,j,id] = b.sites[p];
+            const auto& a = b.input[p];
+            if (a.status == Batch::Input::Status::lower) {
+                Abort("SUEWS: invalid atmospheric state at " + column_id(i,j));
             }
-            const Real rh = 100 * hpa * qv / ((1/RvoRd + qv) * erf_esatw(temperature));
-            const Real cumulative = prescribed_rain.empty() ? rain(i,j,k) * source.native_to_kg_m2
-                                      : a[RainBase](i,j,k) + prescribed_rain[n-1];
-            ErfSuewsForcing in{};
-            in.year = date.tm_year + 1900;
-            in.doy = date.tm_yday + 1;
-            in.hour = date.tm_hour;
-            in.minute = date.tm_min;
-            in.wind_ms = 0.5 * std::hypot(u_sum, v_sum);
-            // Regularise scalar forcing only. Face stresses still act on
-            // the resolved velocity, so calm air acquires no momentum.
-            if (in.wind_ms < minimum_wind) {
-                in.wind_ms = minimum_wind;
-                ++calm;
+            if (a.status == Batch::Input::Status::upper) {
+                Abort("SUEWS: invalid second-layer state at " + column_id(i,j));
             }
-            in.rh_pct = rh;
-            in.tair_c = temperature - 273.15;
-            in.pressure_hpa = hpa;
-            in.rain_mm = prescribed_rain.empty() ? cumulative - a[RainBase](i,j,k)
-                                                  : prescribed_rain[n-1];
-            in.sw_down = radiation ? a[SumSW](i,j,k)/stride : a[SW](i,j,k);
-            in.lw_down = radiation ? a[SumLW](i,j,k)/stride : a[LW](i,j,k);
-            require(std::isfinite(in.wind_ms + rh + temperature + hpa + in.rain_mm +
-                                  in.sw_down + in.lw_down) &&
-                    rh >= 0 && in.rain_mm >= 0 && in.sw_down >= 0 && in.lw_down > 0,
-                    "invalid forcing or decreasing rain accumulator at " + column_id(i,j));
-
-            ErfSuewsFlux out{};
-            char error[1024]{};
-            const auto& column = columns.at({i,j});
-            const int rc = erf_suews_step(column.context.get(), &in, &out, error, sizeof error);
-            check_call(rc, "step", i, j, error);
+            if (!(std::isfinite(a.wind + a.rh + a.tair + a.hpa + a.rain + a.sw + a.lw) &&
+                  a.rh >= 0 && a.rain >= 0 && a.sw >= 0 && a.lw > 0)) {
+                Abort("SUEWS: invalid forcing or decreasing rain accumulator at " + column_id(i,j));
+            }
+            // Regularise scalar forcing only. Stress still uses the resolved velocity.
+            if (a.wind < minimum_wind) { ++calm; }
+            b.forcing[p] = ErfSuewsForcing{
+                date.tm_year + 1900, date.tm_yday + 1, date.tm_hour, date.tm_min,
+                std::max(a.wind, minimum_wind), a.rh, a.tair, a.hpa, a.rain, a.sw, a.lw};
+        }
+    }
+    {
+        BL_PROFILE(n == 1 ? "SuewsSurface::cold_start" : "SuewsSurface::continuation");
+        b.advance();
+    }
+    {
+        BL_PROFILE("SuewsSurface::validate");
+        for (std::size_t p = 0; p < b.sites.size(); ++p) {
+            const auto& [i,j,id] = b.sites[p];
+            const auto& a = b.input[p];
+            const auto& out = b.flux[p];
+            auto& answer = b.reply[p];
             for (double value : {out.qh, out.qe, out.qs, out.qn, out.qf, out.evap_mm, out.runoff_mm,
                                  out.tsurf_c, out.albedo, out.z0m, out.zdm, out.ustar, out.lw_up, out.sw_up}) {
-                require(std::isfinite(value) && value != -999, "invalid adapter output at " + column_id(i,j));
+                if (!std::isfinite(value) || value == -999) {
+                    Abort("SUEWS: invalid adapter output at " + column_id(i,j));
+                }
             }
-            // Drag acts on layer 0. Its centre and the (higher or equal)
-            // measurement height must both clear displacement plus roughness.
-            const Real bottom_centre = (metgrid ? metric(i,j,k,BottomDepth) : dz) / 2;
+            // Drag acts at the bottom centre, which must clear zdm + z0m.
             require(out.albedo >= 0 && out.albedo <= 1 && out.tsurf_c > -273.15 &&
-                    out.ustar >= 0 && out.z0m > 0 && out.zdm + out.z0m < bottom_centre,
+                    out.ustar >= 0 && out.z0m > 0 && out.zdm + out.z0m < a.bottom_centre,
                     "invalid surface properties or forcing below roughness height");
-
-            // Snapshot the completed interval before resetting its integrals.
-            // Even when radiation feedback is off the diagnosed radiative
-            // temperature is distinct from the temperature used by RRTMGP.
-            const double emitted = out.lw_up - (1 - emissivity)*in.lw_down;
+            const double emitted = out.lw_up - (1 - emissivity)*a.lw;
             require(emitted > 0, "non-positive emitted longwave");
-            const double skin = std::pow(emitted/(emissivity*stefan_boltzmann), 0.25);
-            // Applied integrals and conserved states are always for layer 0.
-            const double row[] = {
-                in.wind_ms, in.rh_pct, in.tair_c, in.pressure_hpa,
-                in.rain_mm, in.sw_down, in.lw_down,
-                out.qh, out.qe, out.evap_mm, out.ustar, out.tsurf_c, out.albedo,
-                a[HeatAdded](i,j,k), a[WaterAdded](i,j,k), rt, s(i,j,k,RhoQ1_comp),
-                cumulative, out.qn, out.qf, out.qs, out.runoff_mm, out.sw_up, out.lw_up,
-                double(n)*interval, double(column.grid_id), height, double(feedback),
-                a[HeatAdded](i,j,k)/interval, out.z0m, out.zdm, skin
-            };
-            static_assert(std::size(row) == n_exchange);
-            for (int c = 0; c < n_exchange; ++c) { result(i,j,k,c) = row[c]; }
-
-            if (diagnostics) {
-                std::ostringstream line;
-                line << std::setprecision(17) << "SUEWS_EXCHANGE " << n << ' ' << steps
-                     << ' ' << i << ' ' << j << ' ' << in.year << ' ' << in.doy
-                     << ' ' << in.hour << ' ' << in.minute;
-                for (int c = 0; c < trace_size; ++c) { line << ' ' << row[c]; }
-                AllPrint() << line.str() << '\n';
-            }
-            a[RainBase](i,j,k) = cumulative;
-            a[QH](i,j,k) = out.qh;
-            a[Evap](i,j,k) = out.evap_mm;
-            a[Ustar](i,j,k) = out.ustar;
-            if (feedback || !radiation) {
-                a[Tskin](i,j,k) = skin;
-                a[Albedo](i,j,k) = out.albedo;
-            }
-            a[SumSW](i,j,k) = a[SumLW](i,j,k) = 0;
-            a[HeatAdded](i,j,k) = a[WaterAdded](i,j,k) = 0;
-        });
+            answer.skin = std::pow(emitted/(emissivity*stefan_boltzmann), 0.25);
+            answer.id = id;
+            answer.flux = out;
+        }
+    }
+    {
+        BL_PROFILE("SuewsSurface::fluxesToDevice");
+        b.reply.copyToDeviceAsync();
+        // The following MFIter may distribute boxes over multiple streams.
+        Gpu::streamSynchronize();
+    }
+    {
+        BL_PROFILE("SuewsSurface::publish");
+        for (MFIter mfi(fields[QH]); mfi.isValid(); ++mfi) {
+            const auto& box = mfi.validbox();
+            const auto begin = b.offsets[mfi.LocalIndex()];
+            Batch::FieldViews a;
+            for (int f = 0; f < Count; ++f) { a[f] = fields[f].array(mfi); }
+            ParallelFor(box, Batch::Publish{
+                box, b.input.data()+begin, b.reply.data()+begin,
+                diagnostics ? b.trace.data()+begin : nullptr,
+                cons.const_array(mfi), completed.values.array(mfi), a,
+                Real(n)*interval, height, feedback, radiation});
+        }
+    }
+    if (diagnostics) {
+        b.trace.copyToHost();
+        for (std::size_t p = 0; p < b.sites.size(); ++p) {
+            const auto& site = b.sites[p];
+            std::ostringstream line;
+            line << std::setprecision(17) << "SUEWS_EXCHANGE " << n << ' ' << steps
+                 << ' ' << site.i << ' ' << site.j << ' ' << date.tm_year + 1900
+                 << ' ' << date.tm_yday + 1 << ' ' << date.tm_hour << ' ' << date.tm_min;
+            for (int c = 0; c < trace_size; ++c) { line << ' ' << b.trace[p][c]; }
+            AllPrint() << line.str() << '\n';
+        }
     }
     if (calm) {
         AllPrint() << "SUEWS_WIND_FLOOR exchange=" << n << " local_columns=" << calm << "\n";
