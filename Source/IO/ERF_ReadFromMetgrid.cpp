@@ -55,7 +55,7 @@ read_from_metgrid (int lev, bool read_psfc, bool use_moisture,
                    FArrayBox& NC_hgt_fab,  FArrayBox& NC_psfc_fab,
                    FArrayBox& NC_msfu_fab, FArrayBox& NC_msfv_fab,
                    FArrayBox& NC_msfm_fab,
-                   FArrayBox& NC_sst_fab,  FArrayBox& NC_tsk_fab,
+                   FArrayBox& /*NC_sst_fab*/, FArrayBox& NC_tsk_fab,
                    FArrayBox& NC_LAT_fab,  FArrayBox& NC_LON_fab,
                    IArrayBox& NC_lmask_iab,
                    Geometry& geom)
@@ -149,7 +149,6 @@ read_from_metgrid (int lev, bool read_psfc, bool use_moisture,
     NC_fabs.push_back(&NC_msfu_fab);      NC_fnames.push_back("MAPFAC_U");  NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
     NC_fabs.push_back(&NC_msfv_fab);      NC_fnames.push_back("MAPFAC_V");  NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
     NC_fabs.push_back(&NC_msfm_fab);      NC_fnames.push_back("MAPFAC_M");  NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
-    NC_fabs.push_back(&NC_sst_fab);       NC_fnames.push_back("SST");       NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
     NC_fabs.push_back(&NC_tsk_fab);       NC_fnames.push_back("SKINTEMP");  NC_fdim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
 
     NC_iabs.push_back(&NC_lmask_iab);     NC_inames.push_back("LANDMASK");   NC_idim_types.push_back(NC_Data_Dims_Type::Time_SN_WE);
@@ -160,7 +159,7 @@ read_from_metgrid (int lev, bool read_psfc, bool use_moisture,
     Vector<int> success; success.resize(NC_fabs.size());
     BuildFABsFromNetCDFFile<FArrayBox,Real>(domain, fname, NC_fnames, NC_fdim_types, NC_fabs, success);
     // Inspect each variable independently. The last entry (SKINTEMP)
-    // must not reset the flags for pressure, map factors and SST.
+    // must not reset the flags for pressure and map factors.
     const auto found = [&](const std::string& name) {
         const auto it = std::find(NC_fnames.begin(), NC_fnames.end(), name);
         return it != NC_fnames.end() && success[it - NC_fnames.begin()] == 1;
@@ -172,7 +171,9 @@ read_from_metgrid (int lev, bool read_psfc, bool use_moisture,
         Abort(fname + ": moist Metgrid input requires RH (%) on every level");
     }
     flag_psfc = found("PSFC");
-    flag_sst = found("SST");
+    // Keep Metgrid out of the WRF low-file temperature update. Without
+    // its clock, MOST would use the last SST or SKINTEMP at time zero.
+    flag_sst = 0;
     flag_tsk = found("SKINTEMP");
     flag_msf = found("MAPFAC_M") && found("MAPFAC_U") && found("MAPFAC_V");
 

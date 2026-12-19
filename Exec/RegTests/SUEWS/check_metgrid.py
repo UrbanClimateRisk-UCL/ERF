@@ -223,6 +223,11 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
     simulate(exe, root, "wrong_density", "erf.restart=../on/chk00225",
              "erf.erfbdy_file=../on/erfbdy", "erf.real_bdy_nudge_rho=false",
              error="Regenerate erfbdy")
+    # A fresh Metgrid column starts at the ground even without a land
+    # scheme, density nudging or surface output.
+    simulate(exe, root, "split_column", "erf.land_surface_model=None",
+             "erf.real_bdy_nudge_rho=false", "erf.plot2d_int_1=-1",
+             "amr.max_grid_size_z=4", error="Metgrid requires full-height boxes")
     simulate(exe, root, "too_high", "erf.terrain_z_levels=0 100 180 260 340 440 620 850 1120",
              error="unbracketed measurement height")
     with Dataset(root / "next.nc", "r+") as ds:
@@ -235,6 +240,20 @@ erf.plot2d_vars_1 = {' '.join(SURFACE)} z_surf
     with Dataset(root / "start.nc", "r+") as ds:
         ds.renameVariable("RH", "no_RH")
     simulate(exe, root, "absent_rh", error="requires RH")
+    # Metgrid has no WRF low-file clock. The last SKINTEMP must not
+    # override the initial MOST temperature when an SST field is present.
+    for hour in (12, 18):
+        path = root / f"most-{hour}.nc"
+        weather(path, hour)
+        with Dataset(path, "r+") as ds:
+            ds.createVariable("SST", "f4", ds["SKINTEMP"].dimensions)[:] = 287.
+            ds["SKINTEMP"][:] = 290. if hour == 12 else 305.
+    most = simulate(exe, root, "most", "max_step=1", "erf.land_surface_model=None",
+                    "erf.nc_init_file_0=../most-12.nc", "../most-18.nc",
+                    "zlo.type=surface_layer", "erf.most.zref=40", "erf.most.surf_temp=295",
+                    "erf.les_type=Smagorinsky", "erf.Cs=0.1", "erf.plot2d_vars_1=t_surf")
+    with Dataset(most / "surface00000_d01.nc") as ds:
+        np.testing.assert_array_equal(ds["t_surf"][:], 295.)
     print("Metgrid pressure, terrain, sampling, feedback and rainy 2-to-1 restart verified")
 
 

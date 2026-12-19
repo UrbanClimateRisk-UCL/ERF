@@ -80,16 +80,20 @@ ERF::init_from_metgrid (int lev)
     }
     const bool density_bdy = lev == 0 && solverChoice.real_bdy_nudge_rho;
     const int MetGridBdyEnd = MetGridBdyVars::count(use_moisture, density_bdy);
-    if (density_bdy) {
+    const bool read_cached_bdy = lev == 0 && use_erfbdy;
+    // Initialisation integrates density from k=0 in each box, even
+    // when the lateral boundaries do not nudge density.
+    if (!read_cached_bdy || density_bdy) {
         for (int b = 0; b < grids[lev].size(); ++b) {
             AMREX_ALWAYS_ASSERT_WITH_MESSAGE(grids[lev][b].length(2) == geom[lev].Domain().length(2),
-                "Metgrid density boundaries require full-height boxes");
+                "Metgrid requires full-height boxes. Set amr.max_grid_size_z "
+                "to at least the number of vertical cells");
         }
     }
     if (use_erfbdy || write_erfbdy) { nvars_erfbdy = MetGridBdyEnd; }
 
     // If the erfbdy file exists, load boundary data and skip met_em processing.
-    if (lev == 0 && use_erfbdy) {
+    if (read_cached_bdy) {
         Print() << "Loading boundary data from erfbdy file: " << erfbdy_file << std::endl;
 
         int ntimes_erfbdy;
