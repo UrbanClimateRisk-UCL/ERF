@@ -10,19 +10,19 @@
 
 #include "ERF_DataStruct.H"
 
-// Narrow declaration home for the ERF NetCDF plotfile writer used by the 2D
-// plotfile assembly path. Keep this header small so the IO split remains easy
-// to understand when NetCDF support is enabled or disabled.
-
 #ifdef ERF_USE_NETCDF
 namespace plotfile2d {
 struct Plotfile2DOutputDescriptor;
-
-struct NetCDFMetadata {
-    const amrex::Vector<Plotfile2DOutputDescriptor>& fields;
-    std::string time_units;
-};
 } // namespace plotfile2d
+
+// Both pointers are borrowed for one snapshot. Physical z holds 3D cell
+// heights or bottom-face elevations on the cell-centred 2D slab.
+struct NCPlotFileMetadata {
+    const amrex::Vector<plotfile2d::Plotfile2DOutputDescriptor>* fields_2d = nullptr;
+    const amrex::MultiFab* physical_z = nullptr;
+    double time_origin = 0.0;
+    bool dated = false;
+};
 
 void
 writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
@@ -37,7 +37,7 @@ writeNCPlotFile (int lev, int which_subdomain, const std::string& dir,
                  const double& start_bdy_time,
                  const SolverChoice& solverChoice,
                  const amrex::Vector<amrex::Real>& zlevels_stag,
-                 const plotfile2d::NetCDFMetadata* metadata = nullptr);
+                 const NCPlotFileMetadata& metadata = {});
 #endif
 
 #endif

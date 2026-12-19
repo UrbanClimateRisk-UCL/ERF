@@ -1,19 +1,37 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
+#include <string>
 
 #include <AMReX_BoxArray.H>
 #include <AMReX_DistributionMapping.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_ParmParse.H>
 
 #include <gtest/gtest.h>
 
+#include "../../ERF_GTestAssertions.H"
 #include "ERF_GTestKesslerCommon.H"
+#include "ERF_TerrainMetrics.H"
+#include "ERF_Utils.H"
 
 using namespace kessler_test;
 
 namespace {
+
+void fill_two_layer_heights (amrex::MultiFab& z, amrex::Real lower_dz, amrex::Real upper_dz)
+{
+    for (amrex::MFIter mfi(z); mfi.isValid(); ++mfi) {
+        const auto height = z.array(mfi);
+        // Extend the end layers through the ghost nodes used by get_dzmin_terrain.
+        amrex::ParallelFor(mfi.fabbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+            height(i,j,k) = k <= 1 ? k * lower_dz : lower_dz + (k - 1) * upper_dz;
+        });
+    }
+    kessler_test::sync();
+}
 
 void initialize_kessler (Kessler& kessler,
                          SolverChoice& sc,
@@ -464,6 +482,99 @@ TEST(KesslerPhysicalProperties, KesslerPublicFlow_ColumnWaterBudgetIncludesSurfa
     const amrex::Real rhs = after.total_water_sum + after.rain_accum_sum;
 
     EXPECT_NEAR(lhs, rhs, property_accumulation_tol(4, lhs));
+}
+
+// Rain starts only in the upper cell. With a closed top and two substeps,
+// only rain transferred on the first substep can reach the surface.
+TEST(KesslerPhysicalProperties, KesslerPublicFlow_StretchedLayerRainMassReachesSurface)
+{
+    using namespace amrex;
+    const Box domain(IntVect(0,0,0), IntVect(0,0,1));
+    const RealBox extent({0., 0., 0.}, {1., 1., 840.});
+    const Array<int, AMREX_SPACEDIM> periodic{0, 0, 0};
+    const Geometry geom(domain, extent, CoordSys::cartesian, periodic);
+    const BoxArray ba(domain);
+    const DistributionMapping dm(ba);
+    const Box lower = makeSlab(domain, 2, 0);
+    const Box upper = makeSlab(domain, 2, 1);
+
+    struct Column { Real lower_dz; bool force_cap; };
+    const Column columns[] = {{420, false}, {140, false}, {700, false}, {700, true}};
+    for (const auto& column : columns) {
+        const Real lower_dz = column.lower_dz;
+        const Real upper_dz = Real(840) - lower_dz;
+        SCOPED_TRACE(::testing::Message() << "lower dz=" << lower_dz << " cap=" << column.force_cap);
+        auto z = std::make_unique<MultiFab>(convert(ba, IntVect(1,1,1)), dm, 1, 1);
+        auto detJ = std::make_unique<MultiFab>(ba, dm, 1, 0);
+        fill_two_layer_heights(*z, lower_dz, upper_dz);
+        make_J(geom, *z, *detJ);
+        const Real dzmin = get_dzmin_terrain(*z);
+        EXPECT_EQ(dzmin, std::min(lower_dz, upper_dz));
+        ERF_EXPECT_NEAR(detJ->max(lower, 0) * geom.CellSize(2), lower_dz, formula_abs_tol(lower_dz));
+        ERF_EXPECT_NEAR(detJ->max(upper, 0) * geom.CellSize(2), upper_dz, formula_abs_tol(upper_dz));
+
+        // Disable condensation below. Supersaturation prevents evaporation
+        // and zero cloud prevents conversion. The last case uses a synthetic
+        // density jump to force the donor cap.
+        const auto bottom = make_primitive_state(288, 900, Real(0.014), 0, 0);
+        const auto top = column.force_cap
+            ? make_primitive_state(230, 80, Real(0.003), 0, Real(0.001))
+            : make_primitive_state(288, 900, Real(0.014), 0, Real(0.001));
+        MultiFab cons(ba, dm, RhoQ3_comp + 1, 1);
+        cons.setVal(0);
+        fill_velocity_cfl_sensitive_column_state_portable(cons, {bottom, top});
+
+        // The initial speed maximum includes the extrapolated top state.
+        // CFL = 0.8 requires two substeps. Using 420 m instead of 140 m
+        // for the stretched cases would give just one and no surface rain.
+        const Real dt = Real(0.8) * dzmin / reference_terminal_velocity(top.rho, top.qp);
+        SolverChoice sc = make_solver_choice(MoistureType::Kessler, true);
+        Kessler kessler;
+        kessler.Define(sc);
+        kessler.Set_dzmin(dzmin);
+        ParmParse pp("erf");
+        const std::string key = "kessler_closed_rain_top";
+        std::string previous;
+        const bool restore = pp.query(key, previous);
+        pp.remove(key);
+        pp.add(key, 1);
+        kessler.Init(cons, ba, geom, dt, z, detJ);
+        pp.remove(key);
+        if (restore) { pp.add(key, previous); }
+        kessler.Copy_State_to_Micro(cons);
+        kessler.Advance(dt, sc);
+        kessler.Copy_Micro_to_State(cons);
+        kessler_test::sync();
+
+        // Independent mass balance in kg/m^2 using physical depths directly.
+        const Real initial = top.rho * top.qp * upper_dz;
+        const Real face_rho = myhalf * (top.rho + bottom.rho);
+        const auto transfer = [=](Real rho, Real qp) {
+            return myhalf * dt * rho * qp * reference_terminal_velocity(rho, qp);
+        };
+        const Real requested = transfer(face_rho, top.qp);
+        EXPECT_EQ(requested > initial, column.force_cap);
+        // For the 140 m donor at equal density the first transfer is 40%.
+        // Using dzmin * detJ in the cap alone would limit it to one third.
+        const Real first = std::min(initial, requested);
+        const Real second = transfer(face_rho, (initial - first) / (top.rho * upper_dz));
+        const Real fallout = transfer(bottom.rho, first / (bottom.rho * lower_dz));
+
+        const auto rain = kessler.Get_Surface_Precip_Accumulation_Ptrs(0).rain;
+        ASSERT_NE(rain.accum, nullptr);
+        const Real surface = rain.accum->max(lower, 0) * rain.native_to_kg_m2;
+        const Real received = cons.max(lower, RhoQ3_comp) * lower_dz;
+        const Real remaining = cons.max(upper, RhoQ3_comp) * upper_dz;
+        // Allow for two velocity evaluations, density conversions and roundoff
+        // in the flux differences. Scale the small surface signal separately.
+        const Real rel_tol = Real(128) * std::numeric_limits<Real>::epsilon();
+        EXPECT_GE(cons.min(RhoQ3_comp), Real(0));
+        EXPECT_EQ(rain.accum->max(upper, 0), Real(0));
+        ERF_EXPECT_NEAR(surface, fallout, rel_tol * fallout);
+        ERF_EXPECT_NEAR(remaining, initial - first - second, rel_tol * initial);
+        ERF_EXPECT_NEAR(received, first + second - fallout, rel_tol * initial);
+        ERF_EXPECT_NEAR(remaining + received + surface, initial, rel_tol * initial);
+    }
 }
 
 // Motivation: With detJ weighting present, initial sum detJ*rho*(qv+qc+qp)*dz

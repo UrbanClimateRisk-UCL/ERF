@@ -1,0 +1,59 @@
+# London regional experiment. prepare.py fills paths and output cadence.
+erf.prob_name = Metgrid
+erf.init_type = Metgrid
+erf.nc_init_file_0 = @INPUTS@
+start_datetime = "2012-08-15 00:00:00"
+max_step = @STEPS@
+stop_time = @SECONDS@
+
+# One non-periodic domain, six full-height horizontal boxes.
+geometry.is_periodic = 0 0 0
+geometry.prob_extent = 36000 24000 16800
+amr.n_cell = 36 24 40
+amr.max_level = 0
+amr.blocking_factor = 4
+amr.max_grid_size = 64
+amr.max_grid_size_x = 12
+amr.max_grid_size_y = 12
+amr.max_grid_size_z = 64
+fabarray.mfiter_tile_size = 1024 1024 1024
+erf.terrain_type = StaticFittedMesh
+erf.terrain_z_levels = 0 140 280 420 560 700 840 980 1120 1260 1400 1550 1710 1880 2060 2250 2450 2670 2910 3180 3480 3810 4170 4560 4980 5430 5910 6420 6960 7530 8130 8760 9420 10110 10830 11580 12380 13280 14280 15480 16800
+erf.real_width = 4
+erf.real_bdy_nudge_rho = true
+zlo.type = SlipWall
+zhi.type = SlipWall
+erf.fixed_dt = 10
+erf.fixed_mri_dt_ratio = 12
+erf.use_gravity = true
+erf.use_coriolis = true
+erf.latitude = 51.51
+erf.rotational_time_period = 86164.09
+erf.molec_diff_type = None
+erf.les_type = Smagorinsky
+erf.Cs = 0.15
+erf.moisture_model = Kessler
+erf.kessler_closed_rain_top = true
+erf.buoyancy_type = 1
+
+# Kessler supplies rain. The five-minute radiation series is appended below.
+erf.land_surface_model = SUEWS
+erf.suews.grid_file = "@SITE@/sites.nc"
+erf.suews.yaml = "@SITE@/sites/site_{grid_id}.yml"
+erf.suews.height = 80
+erf.suews.feedback = @FEEDBACK@
+erf.suews.diagnostics = false
+
+# Sample the last completed exchange and the three-dimensional atmosphere.
+erf.plot2d_int_1 = 30
+erf.plot2d_file_1 = surface
+erf.plotfile2d_type_1 = netcdf
+erf.plot2d_vars_1 = suews_exchange_time suews_grid_id suews_height suews_feedback suews_wind_ms suews_rh_pct suews_tair_c suews_pressure_hpa suews_rain_mm sw_flux_dn lw_flux_dn suews_qh suews_qe suews_evap_mm suews_ustar suews_tsurf_c albedo suews_heat_added suews_water_added suews_rho_theta suews_rho_qv suews_cumulative suews_qn suews_qf suews_qs suews_runoff_mm suews_sw_up suews_lw_up suews_qh_applied suews_z0m suews_zdm z_surf t_sfc landmask mapfac lat_m lon_m precip_rain_accum sensible_heat_flux latent_heat_flux
+erf.check_file = chk
+erf.check_int = @CHECK@
+erf.plot_int_1 = @PLOT@
+erf.plot_file_1 = atmos
+erf.plot_vars_1 = density x_velocity y_velocity z_velocity temp theta pressure qv qc qp z_phys
+erf.plotfile_type_1 = netcdf
+erf.v = 0
+amr.v = 0

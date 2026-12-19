@@ -86,27 +86,42 @@ a 40 m forcing height, UTC and the supplied-longwave physics option. The
 script verifies these site coordinates in the resolved YAML. For other
 sites the operator must keep `erf.suews.height` and `erf.suews.utc_offset_minutes`
 (default 0) equal to the selected site's z and standard time offset. ERF checks the ABI version before creating handles, then checks
-both quantities with `erf_suews_metadata`. The forcing height must equal
-half the cell thickness.
+both quantities with `erf_suews_metadata`. On a flat periodic grid the forcing
+height must equal half the cell thickness.
 
 With Kessler, set `erf.kessler_closed_rain_top=true`. This sets only the top
 sedimentation flux to zero. Otherwise a wet top layer can act as a donor
 above the domain. The switch defaults to false for existing configurations.
-Alternatively, use `Kessler_NoRain` with `erf.suews.rain_mm`, one finite
+On a flat periodic grid, you can also use `Kessler_NoRain` with `erf.suews.rain_mm`, one finite
 non-negative depth per 300 s interval starting at the original time origin.
 This represents an external water input to land. The two sources cannot be
 combined. See the [tower experiments](../SUEWS_UK/README.md).
 
-Set `erf.land_surface_model=SUEWS`. Only one flat, all-land, fully compressible
-level with vertically continuous boxes, horizontal periodicity and an
-unforced bottom SlipWall is supported. Use Kessler warm rain with end-of-step
-microphysics. Terrain, additional building or forest drag, MOST, file-based
-land masks and GPU execution are excluded. Start on a UTC five-minute
-boundary and choose a constant `erf.fixed_dt` dividing 300 s. A shortened
-last step is rejected. A partial interval can be checkpointed.
+Set `erf.land_surface_model=SUEWS`. Use one all-land, fully compressible
+level with full-height boxes, an unforced bottom SlipWall and end-of-step
+microphysics. Separate building or forest drag, MOST, GPU execution and
+single precision are unsupported. Start on a UTC five-minute boundary and
+choose a constant `erf.fixed_dt` dividing 300 s. A shortened last step is
+rejected. A partial interval can be checkpointed.
 
-After each 300 s the host samples the bottom cell and averages the opposing
-staggered velocities before taking the wind magnitude. ERF's moist equation
+The flat test is horizontally periodic. The
+[regional London case](../SUEWS_London/README.md) uses a non-periodic
+Metgrid domain with real boundary planes from WPS, static fitted terrain
+and active Kessler sedimentation. Every WPS land mask must be 1. Use
+SUEWS fractions for inland water. The two lowest cell centres must
+bracket the forcing height above ground in every column.
+
+Choose exactly one of `erf.suews.grid_id` (one site across the domain)
+and `erf.suews.grid_file` (NetCDF integer `suews_grid_id(y,x)`).
+Supply a resolved YAML containing the selected sites or, with the map,
+a path with one `{grid_id}` placeholder. Each column has independent
+state even if multiple cells select the same ID. The ERF side reads
+and distributes the static map. The library has no ERF grid dependency.
+
+After each 300 s the host averages the opposing staggered velocities.
+On the fitted mesh it interpolates wind components, temperature, pressure
+and mixing ratio in physical height before computing wind speed and humidity.
+The flat case uses bottom-cell values directly. ERF's moist equation
 of state gives air temperature and pressure. Vapour mixing ratio gives
 vapour pressure and relative humidity over liquid. The ABI receives m/s,
 percent, °C, hPa, the difference in the typed Kessler accumulation in mm,
@@ -123,7 +138,8 @@ For each atmospheric step of duration Δt the bottom cell receives
 Δ(ρd qv) = Δt Evap / (300 Δz)
 ```
 
-Π is the local pre-update Exner function. Evap is signed interval water
+Δz is the local layer volume per unit plan area. Π is the local pre-update
+Exner function. Evap is signed interval water
 depth in mm, equivalent to kg/m². QE is the latent energy diagnostic.
 Applying QE separately, adding QF again or removing rain again would
 double count transfers. SUEWS supplies friction velocity. ERF interpolates
@@ -137,7 +153,9 @@ or scalar flux is applied.
 For `erf.radiation_model=None`, specify one pair of interval means per
 exchange in `erf.suews.sw_down` and `erf.suews.lw_down`. For RRTMGP omit these
 arrays, set `erf.rad_freq_in_steps=1`, `erf.rad_nvar=64`,
-`erf.rad_t_sfc` in K and `erf.suews.initial_albedo`. The default RRTMGP
+`erf.rad_t_sfc` in K and `erf.suews.initial_albedo`. Metgrid can also
+refresh radiation once per complete exchange, for example every 30 steps
+at 10 s. The first solve starts at time zero. The default RRTMGP
 pool was too small for the short test column. The coupling requires a
 multiplier of at least 32. ERF averages the live downwelling fields and
 owns atmospheric radiative heating. The next radiation call uses broadband
@@ -174,13 +192,19 @@ The test uses two MPI slots and the default `mpiexec` launcher unless
 ```sh
 make -C "$case_dir" BUILD="$work/netcdf" SUEWS_ROOT="$prefix" NETCDF=ON
 make -C "$case_dir" check-output BUILD="$work/netcdf" KCL="$kcl" OUTPUT="$work/output-check"
+make -C "$case_dir" check-map BUILD="$work/netcdf" KCL="$kcl" OUTPUT="$work/map-check"
+make -C "$case_dir" check-metgrid BUILD="$work/netcdf" KCL="$kcl" OUTPUT="$work/terrain-check"
 ```
 
 This checks the AMReX and NetCDF fields and metadata, the initial fill,
 held values between exchanges, the last applied conservative fluxes,
 large negative heat increments, coordinates across boxes, and restart on
 a different number of ranks. The [London example](../../../Docs/sphinx_doc/CouplingToSUEWS.rst)
-uses a 10 s atmospheric step and writes every 30 steps.
+uses a 10 s atmospheric step and writes every 30 steps. The map test
+also checks malformed dimensions, missing values, remapping and site
+digests. The Metgrid test constructs two weather records and deliberately
+supersaturates a layer to produce rain. Use `RRTMGP=ON` with its matching
+build to test radiation cadence, held fields and a mid-exchange restart.
 
 ## Restart and checks
 
@@ -192,8 +216,9 @@ fluxes in an AMReX MultiFab under `suews_restart/Exchange`. Version 2
 checkpoints lack these diagnostics. On recovery the exchange fields are
 missing until the next exchange and the step fluxes until the next
 applied update.
-The header binds the state to the step, clock, grid, geometry and feedback
-mode. Resume with the same YAML, time origin, radiation inputs and solver
+Regional version 4 also records the sampling height, horizontal spacing
+and radiation stride. The header binds the state to the step, clock, grid,
+geometry and feedback mode. Resume with the same YAML, time origin, radiation inputs and solver
 settings. The adapter checks the YAML digest and native state. Missing or
 incompatible column state is fatal.
 

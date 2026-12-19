@@ -29,6 +29,15 @@ check:
 check-output:
 	$(PYTHON) check_output.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
 
+.PHONY: check-map
+check-map:
+	$(PYTHON) check_map.py "$(EXE)" "$(KCL)" "$(OUTPUT)"
+
+.PHONY: check-metgrid
+check-metgrid:
+	$(PYTHON) check_metgrid.py "$(EXE)" "$(KCL)" "$(OUTPUT)" \
+	  $(if $(filter ON,$(RRTMGP)),--rrtmgp "$(ERF)/Submodules/RRTMGP")
+
 .PHONY: ranks
 ranks:
 	$(PYTHON) ranks.py "$(EXE)" "$(KCL)" "$(OUTPUT)"

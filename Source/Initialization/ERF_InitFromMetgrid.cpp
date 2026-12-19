@@ -2,6 +2,7 @@
  * \file ERF_InitFromMetgrid.cpp
  */
 #include <ERF_Constants.H>
+#include <ERF_TerrainMetrics.H>
 #include <ERF_MetgridUtils.H>
 #include <ERF_WriteERFBdy.H>
 #include <ERF_ReadFromERFBdy.H>
@@ -11,6 +12,16 @@ using namespace amrex;
 #ifdef ERF_USE_NETCDF
 
 #include "ERF_NCWpsFile.H"
+
+// Reconstruct dry-air density from the same hydrostatic column at the
+// initial time and at each subsequent lateral boundary record. The inputs
+// are primitive theta and water-vapour mixing ratio on the fitted mesh.
+static void
+metgrid_dry_density (const Box& valid_bx, const Array4<const Real>& theta,
+                     const Array4<const Real>& qv, const Array4<Real>& rho,
+                     const FArrayBox& z_phys_nd_fab, const FArrayBox& z_phys_cc_fab,
+                     const FArrayBox& NC_psfc_fab, const FArrayBox& NC_hgt_fab,
+                     bool metgrid_debug_psfc, int flag_psfc);
 
 /**
  * Reads start_time from the first metgrid file
@@ -67,13 +78,22 @@ ERF::init_from_metgrid (int lev)
         std::string erfbdy_header = erfbdy_file + "/Header";
         use_erfbdy = FileSystem::Exists(erfbdy_header);
     }
-    // Set nvars_erfbdy based on whether moisture is enabled
-    if (use_erfbdy || write_erfbdy) {
-        nvars_erfbdy = use_moisture ? MetGridBdyVars::NumTypes : (MetGridBdyVars::NumTypes - 1);
+    const bool density_bdy = lev == 0 && solverChoice.real_bdy_nudge_rho;
+    const int MetGridBdyEnd = MetGridBdyVars::count(use_moisture, density_bdy);
+    const bool read_cached_bdy = lev == 0 && use_erfbdy;
+    // Initialisation integrates density from k=0 in each box, even
+    // when the lateral boundaries do not nudge density.
+    if (!read_cached_bdy || density_bdy) {
+        for (int b = 0; b < grids[lev].size(); ++b) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(grids[lev][b].length(2) == geom[lev].Domain().length(2),
+                "Metgrid requires full-height boxes. Set amr.max_grid_size_z "
+                "to at least the number of vertical cells");
+        }
     }
+    if (use_erfbdy || write_erfbdy) { nvars_erfbdy = MetGridBdyEnd; }
 
     // If the erfbdy file exists, load boundary data and skip met_em processing.
-    if (lev == 0 && use_erfbdy) {
+    if (read_cached_bdy) {
         Print() << "Loading boundary data from erfbdy file: " << erfbdy_file << std::endl;
 
         int ntimes_erfbdy;
@@ -82,6 +102,8 @@ ERF::init_from_metgrid (int lev)
                                                    ntimes_erfbdy, nvars_erfbdy, real_width,
                                                    bdy_times, start_bdy_time, final_bdy_time);
 
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(nvars_erfbdy == MetGridBdyEnd,
+            "Regenerate erfbdy for the selected Metgrid moisture and density boundary options");
         AMREX_ALWAYS_ASSERT(ntimes_erfbdy >= 2);
 
         Print() << "erfbdy file has " << ntimes_erfbdy << " times" << std::endl;
@@ -107,6 +129,7 @@ ERF::init_from_metgrid (int lev)
         t_new[lev] = zero;
         t_old[lev] = -Real(1.e200);
 
+        lsm.Validate_LandMask(lev, nullptr);
         Print() << "Loaded boundaries from erfbdy, skipping met_em processing" << std::endl;
         return; // Skip the rest of met_em processing.
     }
@@ -202,9 +225,6 @@ ERF::init_from_metgrid (int lev)
     int j_lo = boxes_at_level[lev][0].smallEnd(1); int j_hi = boxes_at_level[lev][0].bigEnd(1);
 
     // Set up FABs to hold data that will be used to set lateral boundary conditions.
-    int MetGridBdyEnd = MetGridBdyVars::NumTypes-1;
-    if (use_moisture) MetGridBdyEnd = MetGridBdyVars::NumTypes;
-
     if (lev == 0) {
         // Zero out the bdy data to start off
         bdy_data_xlo.resize(ntimes);
@@ -300,7 +320,7 @@ ERF::init_from_metgrid (int lev)
 
     for (int itime(0); itime < ntimes; itime++) {
         Print() << " init_from_metgrid: reading nc_init_file[" << lev << "][" << itime << "]\t" << nc_init_file[lev][itime] << std::endl;
-        read_from_metgrid(lev, itime,
+        read_from_metgrid(lev, itime == 0 || density_bdy, use_moisture,
                           boxes_at_level[lev][0], nc_init_file[lev][itime],
                           NC_dateTime[itime],  NC_epochTime[itime],
                           flag_psfc,    flag_msf,
@@ -312,6 +332,9 @@ ERF::init_from_metgrid (int lev)
                           NC_MSFU_fab,  NC_MSFV_fab, NC_MSFM_fab,
                           NC_sst_fab,   NC_tsk_fab,  NC_LAT_fab,  NC_LON_fab,
                           NC_lmask_iab, geom[lev]);
+        if (density_bdy && (!flag_psfc || metgrid_debug_psfc)) {
+            Abort("Metgrid density boundaries require PSFC at every time and no metgrid_debug_psfc");
+        }
 
         if (lev == 0) {
             bdy_times[itime] = NC_epochTime[itime];
@@ -436,6 +459,7 @@ ERF::init_from_metgrid (int lev)
             }
             lmask_lev[lev][itime]->FillBoundary(geom[lev].periodicity());
         }
+        lsm.Validate_LandMask(lev, flag_lmask ? lmask_lev[lev][itime].get() : nullptr);
 
         if (itime == 0) {
             lat_m[lev]    = std::make_unique<MultiFab>(ba2d[lev],dm,1,ngv);
@@ -600,10 +624,42 @@ ERF::init_from_metgrid (int lev)
                 init_base_state_from_metgrid(use_moisture, metgrid_debug_psfc,
                                              l_rdOcp, valid_bx, flag_psfc, cons_fab,
                                              r_hse_fab, p_hse_fab, pi_hse_fab, th_hse_fab,
-                                             qv_hse_fab, z_phys_nd_fab, z_phys_cc_fab, NC_psfc_fab);
+                                             qv_hse_fab, z_phys_nd_fab, z_phys_cc_fab, NC_psfc_fab, NC_hgt_fab);
             } // mf
 
         } // itime==0
+
+        // Use the shared ERF real-boundary layout. Advecting an open
+        // atmosphere with prescribed winds alone leaves its dry mass
+        // unconstrained. Density is a separate, opt-in Davies target.
+        if (density_bdy) {
+            for (MFIter mfi(tmp_dst); mfi.isValid(); ++mfi) {
+                const Box& bx = mfi.validbox();
+                FArrayBox density;
+                auto rho = lev_new[Vars::cons].const_array(mfi, Rho_comp);
+                if (itime > 0) {
+                    density.resize(bx, 1, The_Async_Arena());
+                    metgrid_dry_density(bx, tmp_dst.const_array(mfi, MetGridTmpDstVars::Theta),
+                        use_moisture ? tmp_dst.const_array(mfi, MetGridTmpDstVars::QV)
+                                     : Array4<const Real>{},
+                        density.array(), (*z_phys_nd[lev])[mfi], (*z_phys_cc[lev])[mfi],
+                        NC_psfc_fab, NC_hgt_fab, false, flag_psfc);
+                    rho = density.const_array();
+                }
+                // Valid cell-centred boxes have exactly one owner. Fill
+                // each face separately, including their common corners.
+                for (auto* face : {&bdy_data_xlo, &bdy_data_xhi, &bdy_data_ylo, &bdy_data_yhi}) {
+                    auto& fab = (*face)[itime][MetGridBdyVars::R];
+                    const auto dst = fab.array();
+                    const Box overlap = bx & fab.box();
+                    if (!overlap.ok()) { continue; }
+                    ParallelFor(overlap, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        AMREX_ALWAYS_ASSERT(rho(i,j,k) > zero);
+                        dst(i,j,k) = rho(i,j,k);
+                    });
+                }
+            }
+        }
 
         if (lev == 0) {
             // NOTE: fabs_for_bcs is defined over the whole domain on each rank.
@@ -1236,6 +1292,7 @@ init_state_from_metgrid (const int  lev,
  * @param qv_hse_fab FArrayBox object holding the base state qv we are initializing
  * @param z_phys_cc_fab FArrayBox object holding cell center z heights for terrain
  * @param NC_psfc_fab FArrayBox object holding metgrid data for surface pressure
+ * @param NC_hgt_fab Elevation at which the WPS surface pressure is defined
  */
 void
 init_base_state_from_metgrid (const bool use_moisture,
@@ -1251,7 +1308,8 @@ init_base_state_from_metgrid (const bool use_moisture,
                               FArrayBox& qv_hse_fab,
                               FArrayBox& z_phys_nd_fab,
                               FArrayBox& z_phys_cc_fab,
-                              const FArrayBox& NC_psfc_fab)
+                              const FArrayBox& NC_psfc_fab,
+                              const FArrayBox& NC_hgt_fab)
 {
     // NOTE: FOEXTRAP is utilized on the validbox but
     //       the FillBoundary call will populate the
@@ -1422,125 +1480,134 @@ init_base_state_from_metgrid (const bool use_moisture,
         });
     }
 
-    //***********************************************************************************
-    // Set the state density only
-    //***********************************************************************************
+    // Convert primitive fields to the conservative state after integration.
+    metgrid_dry_density(valid_bx, state_fab.const_array(RhoTheta_comp),
+                        use_moisture ? state_fab.const_array(RhoQ1_comp) : Array4<const Real>{},
+                        state_fab.array(Rho_comp), z_phys_nd_fab, z_phys_cc_fab,
+                        NC_psfc_fab, NC_hgt_fab, metgrid_debug_psfc, flag_psfc);
+    const auto state = state_fab.array();
+    ParallelFor(valid_bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+        state(i,j,k,RhoTheta_comp) *= state(i,j,k,Rho_comp);
+        if (use_moisture) { state(i,j,k,RhoQ1_comp) *= state(i,j,k,Rho_comp); }
+        for (int n = 0; n < NSCALARS; ++n) { state(i,j,k,RhoScalar_comp+n) = zero; }
+    });
+}
+
+// Reconstruct dry-air density from the same hydrostatic column at the
+// initial time and at each subsequent lateral boundary record. The inputs
+// are primitive theta and water-vapour mixing ratio on the fitted mesh.
+static void
+metgrid_dry_density (const Box& valid_bx, const Array4<const Real>& theta,
+                     const Array4<const Real>& qv, const Array4<Real>& rho,
+                     const FArrayBox& z_phys_nd_fab, const FArrayBox& z_phys_cc_fab,
+                     const FArrayBox& NC_psfc_fab, const FArrayBox& NC_hgt_fab,
+                     bool metgrid_debug_psfc, int flag_psfc)
+{
+    constexpr Real grav = CONST_GRAV;
+    constexpr int maxiter = 20;
+#ifdef AMREX_USE_FLOAT
+    constexpr Real tol = Real(1.0e-6);
+#else
+    constexpr Real tol = Real(1.0e-10);
+#endif
+    int kmax = ubound(valid_bx).z;
+
+    Box valid_bx2d = valid_bx;
+    valid_bx2d.setRange(2,0);
+    auto const orig_psfc = NC_psfc_fab.const_array();
+    auto const orig_hgt  = NC_hgt_fab.const_array();
+    auto const z_nd      = z_phys_nd_fab.const_array();
+    auto const new_z     = z_phys_cc_fab.const_array();
+
+    ParallelFor(valid_bx2d, [=,RdoCp_d=RdoCp]
+                AMREX_GPU_DEVICE (int i, int j, int) noexcept
     {
-        // Expose for GPU
-        int RhoQ_comp = RhoQ1_comp;
-        int kmax = ubound(valid_bx).z;
+        // Low and Hi column variables
+        Real psurf;
+        Real z_lo,   z_hi;
+        Real p_lo,   p_hi;
+        Real qv_lo, qv_hi;
+        Real rd_lo, rd_hi;
+        Real th_lo, th_hi;
+        Real t_hi;
 
-        Box valid_bx2d = valid_bx;
-        valid_bx2d.setRange(2,0);
-        auto const orig_psfc = NC_psfc_fab.const_array();
-        auto       new_data  = state_fab.array();
-        auto const new_z     = z_phys_cc_fab.const_array();
+        // PSFC belongs at the source HGT_M. The fitted surface can
+        // differ slightly after averaging from cells to terrain nodes.
+        Real z_ref = Compute_Z_AtWFace(i,j,0,z_nd);
+        if (metgrid_debug_psfc) {
+            psurf = amrex::Math::powi<5>(10);
+        } else if (flag_psfc == 1) {
+            psurf = orig_psfc(i,j,0);
+            z_ref = orig_hgt(i,j,0);
+        } else {
+            Real t_0 = Real(290.0); // WRF's model_config_rec%base_temp
+            Real a   = Real(50.0);  // WRF's model_config_rec%base_lapse
+            psurf = p_0*std::exp(-t_0/a + std::sqrt(std::pow(t_0/a, two)-two*grav*z_ref/(a*R_d)));
+        }
+        AMREX_ALWAYS_ASSERT(psurf > zero);
+        AMREX_ALWAYS_ASSERT(theta(i,j,0) > zero);
 
-        ParallelFor(valid_bx2d, [=,RdoCp_d=RdoCp]
-                    AMREX_GPU_DEVICE (int i, int j, int) noexcept
+        // Iterations for the first CC point that is 1/2 dz off the surface
         {
-            // Low and Hi column variables
-            Real psurf;
-            Real z_lo,   z_hi;
-            Real p_lo,   p_hi;
-            Real qv_lo, qv_hi;
-            Real rd_lo, rd_hi;
-            Real th_lo, th_hi;
-            Real t_hi;
+            z_lo  = new_z(i,j,0);
+            qv_lo = qv ? qv(i,j,0) : zero;
+            rd_lo = zero; // initial guess
+            th_lo = theta(i,j,0);
+            // Integrate from the reference elevation, not sea level.
+            const Real myhalf_dz = z_lo - z_ref;
+            Real qvf       = one+(R_v/R_d)*qv_lo;
+            Real thetam    = th_lo*qvf;
+            for (int it(0); it<maxiter; it++) {
+                p_lo = psurf-myhalf_dz*rd_lo*(one+qv_lo)*grav;
+                if (p_lo < zero) { p_lo = zero; }
+                rd_lo = (p_0/(R_d*thetam))*std::pow(p_lo/p_0, iGamma);
+            } // it
 
-            // Calculate or use pressure at the surface.
-            if (metgrid_debug_psfc) {
-                psurf = amrex::Math::powi<5>(10);
-            } else if (flag_psfc == 1) {
-                psurf = orig_psfc(i,j,0);
-            } else {
-                z_lo     = new_z(i,j,0);
-                Real t_0 = Real(290.0); // WRF's model_config_rec%base_temp
-                Real a   = Real(50.0);  // WRF's model_config_rec%base_lapse
-                psurf = p_0*std::exp(-t_0/a + std::sqrt(std::pow(t_0/a, two)-two*grav*z_lo/(a*R_d)));
-            }
-            AMREX_ALWAYS_ASSERT(psurf > zero);
-            AMREX_ALWAYS_ASSERT(new_data(i,j,0,RhoTheta_comp) > zero);
+            rho(i,j,0) = rd_lo;
+        }
 
-            // Iterations for the first CC point that is 1/2 dz off the surface
-            {
-                z_lo  = new_z(i,j,0);
-                qv_lo = (use_moisture) ? new_data(i,j,0,RhoQ_comp) : zero;
-                rd_lo = zero; // initial guess
-                th_lo = new_data(i,j,0,RhoTheta_comp);
-                // NOTE: The first iteration is from z=0 to z_cc(i,j,0) since the
-                //       reference pressure (psurf) is at the ground.
-                Real myhalf_dz = z_lo;
-                Real qvf       = one+(R_v/R_d)*qv_lo;
-                Real thetam    = th_lo*qvf;
-                for (int it(0); it<maxiter; it++) {
-                    p_lo = psurf-myhalf_dz*rd_lo*(one+qv_lo)*grav;
-                    if (p_lo < zero) { p_lo = zero; }
-                    rd_lo = (p_0/(R_d*thetam))*std::pow(p_lo/p_0, iGamma);
-                } // it
+        // Iterations for k \in [1 kmax]
+        for (int k(1); k<=kmax; k++) {
+            // Known hi data
+            z_hi  = new_z(i,j,k);
+            qv_hi = qv ? qv(i,j,k) : zero;
+            th_hi = theta(i,j,k);
 
-                // Copy solution to state
-                new_data(i,j,0,Rho_comp)       = rd_lo;
-                new_data(i,j,0,RhoTheta_comp) *= rd_lo;
-                if (use_moisture) {
-                    new_data(i,j,0,RhoQ_comp) *= rd_lo;
-                }
-                for (int n(0); n < NSCALARS; n++) {
-                    new_data(i,j,0,RhoScalar_comp+n) = zero;
-                }
+            // Initial guesses for hi data
+             p_hi = p_lo;
+             t_hi = getTgivenPandTh(p_hi, th_hi, RdoCp_d);
+            rd_hi = getRhogivenThetaPress(th_hi, p_hi, RdoCp_d, qv_hi);
+
+            // Vertical grid spacing
+            Real dz = z_hi - z_lo;
+
+            // Establish known constant
+            Real rho_tot_lo = rd_lo * (one + qv_lo);
+            Real C = -p_lo + myhalf*rho_tot_lo*grav*dz;
+
+            // Initial residual
+            Real rho_tot_hi = rd_hi * (one + qv_hi);
+            Real F = p_hi + myhalf*rho_tot_hi*grav*dz + C;
+
+            // Do iterations
+            if (std::abs(F)>tol) {
+                bool maintain_Th = true;
+                HSEutils::Newton_Raphson_hse(tol, RdoCp_d, dz,
+                                             grav, C, th_hi, t_hi,
+                                             qv_hi, qv_hi, p_hi,
+                                             rd_hi, F, maintain_Th);
             }
 
-            // Iterations for k \in [1 kmax]
-            for (int k(1); k<=kmax; k++) {
-                // Known hi data
-                z_hi  = new_z(i,j,k);
-                qv_hi = (use_moisture) ? new_data(i,j,k,RhoQ_comp) : zero;
-                th_hi = new_data(i,j,k,RhoTheta_comp);
+            rho(i,j,k) = rd_hi;
 
-                // Initial guesses for hi data
-                 p_hi = p_lo;
-                 t_hi = getTgivenPandTh(p_hi, th_hi, RdoCp_d);
-                rd_hi = getRhogivenThetaPress(th_hi, p_hi, RdoCp_d, qv_hi);
-
-                // Vertical grid spacing
-                Real dz = z_hi - z_lo;
-
-                // Establish known constant
-                Real rho_tot_lo = rd_lo * (one + qv_lo);
-                Real C = -p_lo + myhalf*rho_tot_lo*grav*dz;
-
-                // Initial residual
-                Real rho_tot_hi = rd_hi * (one + qv_hi);
-                Real F = p_hi + myhalf*rho_tot_hi*grav*dz + C;
-
-                // Do iterations
-                if (std::abs(F)>tol) {
-                    bool maintain_Th = true;
-                    HSEutils::Newton_Raphson_hse(tol, RdoCp_d, dz,
-                                                 grav, C, th_hi, t_hi,
-                                                 qv_hi, qv_hi, p_hi,
-                                                 rd_hi, F, maintain_Th);
-                }
-
-                // Copy solution to state
-                new_data(i,j,k,Rho_comp)       = rd_hi;
-                new_data(i,j,k,RhoTheta_comp) *= rd_hi;
-                if (use_moisture) {
-                    new_data(i,j,k,RhoQ_comp) *= rd_hi;
-                }
-                for (int n(0); n < NSCALARS; n++) {
-                    new_data(i,j,k,RhoScalar_comp+n) = zero;
-                }
-
-                // Copy hi to lo
-                z_lo  = z_hi;
-                p_lo  = p_hi;
-                qv_lo = qv_hi;
-                rd_lo = rd_hi;
-                th_lo = th_hi;
-            }
-        });
-    }
+            // Copy hi to lo
+            z_lo  = z_hi;
+            p_lo  = p_hi;
+            qv_lo = qv_hi;
+            rd_lo = rd_hi;
+            th_lo = th_hi;
+        }
+    });
 }
 
 

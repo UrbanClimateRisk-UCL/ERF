@@ -1941,10 +1941,12 @@ List of Parameters
    CMake or ``USE_SUEWS=TRUE`` in GNU Make and set ``SUEWS_ROOT`` to the
    installed adapter prefix. The scheme covers the whole cell and requires
    an unforced bottom SlipWall. Set ``erf.suews.yaml``,
-   ``erf.suews.grid_id``, ``erf.suews.height`` (metres above ground) and
+   either ``erf.suews.grid_id`` or a NetCDF ``erf.suews.grid_file``,
+   ``erf.suews.height`` (metres above ground) and
    ``erf.suews.feedback``. Use Kessler with ``erf.kessler_closed_rain_top=true``,
-   or Kessler_NoRain with interval depths (mm) in ``erf.suews.rain_mm``.
-   Supply either RRTMGP radiation
+   or, on the flat periodic grid, Kessler_NoRain with interval depths (mm)
+   in ``erf.suews.rain_mm``. See :ref:`SUEWSRegion` for Metgrid, the site
+   map and height interpolation. Supply either RRTMGP radiation
    or interval means in ``erf.suews.sw_down`` and ``erf.suews.lw_down``
    (W m\ :sup:`−2`). See :ref:`CouplingToSUEWS` for the exchange diagram,
    build instructions and London example. Use the standard

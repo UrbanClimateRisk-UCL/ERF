@@ -26,8 +26,7 @@ void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
         auto dm    = tabs->DistributionMap();
         fz.define(convert(ba, IntVect(0,0,1)), dm, 1, 0); // No ghost cells
 
-        Real dtn  = dt;
-        Real coef = dtn/m_dzmin;
+        Real dtn = dt;
 
         for ( MFIter mfi(*tabs,TilingIfNotGPU()); mfi.isValid(); ++mfi) {
             auto qv_array    = mic_fab_vars[MicVar_Kess::qv]->array(mfi);
@@ -133,8 +132,11 @@ void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
                                                            dt, m_dzmin);
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(n_substep >= 1,
                                          "Kessler: Number of precipitation substeps must be greater than 0!");
-        coef /= Real(n_substep);
-        dtn  /= Real(n_substep);
+        // Only the CFL estimate needs the minimum physical spacing. make_J
+        // defines the local thickness as detJ * CellSize(2), so both the
+        // donor cap and the divergence use the nominal spacing here.
+        const Real dt_over_dz = (dt / m_geom.CellSize(2)) / Real(n_substep);
+        dtn /= Real(n_substep);
 
         for (int nsub(0); nsub<n_substep; ++nsub) {
             for ( MFIter mfi(*tabs, TilingIfNotGPU()); mfi.isValid(); ++mfi ){
@@ -162,13 +164,8 @@ void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
                     const Real donor_rho = rho_array(i,j,donor_k);
                     const Real donor_qp = std::max(Real(0), qp_array(i,j,donor_k));
                     const Real donor_detJ = (dJ_array) ? dJ_array(i,j,donor_k) : Real(1);
-                    // The face flux uses face rho and donor qp. The limiter uses donor rho,
-                    // donor qp, and donor detJ because it caps how much rain can leave the donor
-                    // cell in this substep.
-                    // Cap outgoing flux by the donor cell's detJ-weighted available rain water:
-                    // F * dt / dz <= rho_donor * qp_donor * detJ_donor.
-                    // This keeps compressed cells from losing more rain than they contain.
-                    const Real max_flux = donor_rho * donor_qp * donor_detJ / coef;
+                    // F * dtn cannot exceed the donor's rain mass per horizontal area.
+                    const Real max_flux = donor_rho * donor_qp * donor_detJ / dt_over_dz;
                     fz_array(i,j,k) = amrex::min(
                         kessler_precip_flux(face_state.rho, terminal_velocity, face_state.qp), max_flux);
 
@@ -201,7 +198,7 @@ void Kessler::AdvanceKessler (const SolverChoice &solverChoice)
                         f_lo = Real(0);
                     }
                     Real dq_sed = kessler_sedimentation_tendency(
-                        f_hi, f_lo, rho_array(i,j,k), dJinv, coef);
+                        f_hi, f_lo, rho_array(i,j,k), dJinv, dt_over_dz);
                     if (kessler_is_small_sedimentation_value(dq_sed)) {
                         dq_sed = Real(0);
                     }
