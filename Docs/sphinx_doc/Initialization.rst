@@ -98,6 +98,10 @@ There are three options for ingesting the full 3D initial data from a NetCDF fil
 In these cases, no additional initial conditions must be supplied by the user but the
 file **Exec/ERF_Prob.cpp** must still be present for the build.
 
+Kessler rain sedimentation uses each layer's physical thickness for the
+water budget. Only the stability limit uses the thinnest layer. This
+affects stretched meshes and terrain-fitted meshes even without explicit stretching.
+
 * **erf.init_type = WRFInput**
 
   - In this case both the base state and the full state are read in from a NetCDF
@@ -135,6 +139,9 @@ file **Exec/ERF_Prob.cpp** must still be present for the build.
     estimates the pressure at the fitted surface. Density nudging
     requires ``PSFC`` at every forcing time. Regenerate the boundary
     data and check the initial pressure before comparing versions.
+
+  - Metgrid files do not set the WRF lower boundary clock. As before,
+    their ``SST`` field does not drive time-dependent MOST temperatures.
 
 * **erf.init_type = NCFile**
 
