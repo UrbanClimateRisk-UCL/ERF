@@ -504,8 +504,28 @@ Hold the weather, land data and tower records fixed. Use the dependencies
 and raw ``INPUTS`` from :ref:`the regional case <SUEWSRegion>`. Set ``REF``
 to its prepared work directory. The example assumes the same 1 km grid
 and WPS processing. If either changes, repeat the weather preparation and
-test that change separately. Rebuild the tower configuration, grid map
-and site YAML with the candidate version. Start each run from time zero.
+test that change separately. The reference run uses the 24 hourly
+AH4GUC grids for August. Check the values in UTC order, independent of
+the packaging of the NumPy archive. If the check fails, inspect the input
+files before attributing a change in QH to SUEWS.
+
+.. code-block:: bash
+
+   python - "$INPUTS/heat/august.npz" <<'PY'
+   import hashlib, sys
+   import numpy as np
+   with np.load(sys.argv[1]) as data:
+       heat = np.asarray(data["flux"], dtype="<f8")
+   expected = "e670ebb07fede5304fb19d795df515e0f4d0e695d1b1592f98387fb60b4a7d4d"
+   if heat.shape != (24, 38, 75) or hashlib.sha256(heat.tobytes()).hexdigest() != expected:
+       raise SystemExit("London AH4GUC data differ from the reference case")
+   PY
+
+Rebuild the tower configuration, grid map and site YAML with the candidate
+version. Start each run from time zero. The Metgrid pressure and map
+factor handling also affects runs with other land schemes. See the
+:ref:`Metgrid input requirements <MetgridInputRequirements>` before
+reusing boundary files.
 
 .. code-block:: bash
 
